@@ -16,6 +16,8 @@ description:
   - Zone types are immutable; update the options supported by the existing type.
   - Omit an option to preserve it. Set an optional scalar to V("") or an optional list to V([]) to remove that setting.
   - Only options supported by the selected zone type can be used together in a task.
+  - Successful module writes update the saved cluster-wide SDN configuration only; changes remain pending and are not immediately activated on nodes.
+  - Apply all pending SDN changes separately from the main SDN panel in the Proxmox VE web interface (Datacenter > SDN > Apply).
 version_added: "1.0.0"
 options:
   zone:
@@ -347,6 +349,7 @@ ZONE_DEFAULTS = {"dedicated-vrf": 0, "vlan-protocol": "802.1q", "vxlan-port": 47
 COMMA_LIST_OPTIONS = {"nodes", "exitnodes"}
 ARRAY_OPTIONS = {"route", "secondary_controllers"}
 CLEARABLE_INTEGER_OPTIONS = {"mtu", "vxlan_port"}
+CLEARABLE_INTEGER_ERROR_MESSAGE = "{0} must be an integer or an empty string."
 
 ZONE_ARGUMENTS = {
     "nodes": {"type": "list", "elements": "str"},
@@ -455,6 +458,55 @@ class ProxmoxSdnZoneModule(ProxmoxResourceModule):
         """Normalize array-valued fields without splitting property strings."""
         return self._canonical_values(value, split_strings=False)
 
+    def _canonical_route(self, value):
+        """Normalize field ordering in a static route property string."""
+        properties = []
+        for property_string in value.split(","):
+            property_string = property_string.strip()
+            if not property_string:
+                continue
+            name, separator, property_value = property_string.partition("=")
+            if not separator:
+                return (("", value.strip()),)
+            properties.append((name.strip(), property_value.strip()))
+        return tuple(sorted(properties))
+
+    def _api_list_value(self, option, value):
+        """Normalize list options into the representation expected by the API."""
+        if option in COMMA_LIST_OPTIONS:
+            values = self._canonical_list(value)
+            return ",".join(values) if values else None
+        values = self._canonical_array(value)
+        return values or None
+
+    def _api_integer_value(self, option, value):
+        """Convert a clearable integer option or fail with its validation message."""
+        if value == "":
+            return None
+        error = CLEARABLE_INTEGER_ERROR_MESSAGE.format(option)
+        if isinstance(value, bool):
+            self.module.fail_json(msg=error)
+        if isinstance(value, str):
+            try:
+                return int(value, 10)
+            except ValueError:
+                self.module.fail_json(msg=error)
+        if not isinstance(value, int):
+            self.module.fail_json(msg=error)
+        return value
+
+    def _normalize_api_option(self, option, value):
+        """Normalize a supplied option, returning None when it requests a clear."""
+        if option in COMMA_LIST_OPTIONS | ARRAY_OPTIONS:
+            return self._api_list_value(option, value)
+        if option in CLEARABLE_INTEGER_OPTIONS:
+            return self._api_integer_value(option, value)
+        if isinstance(value, str) and not value:
+            return None
+        if isinstance(value, bool):
+            return int(value)
+        return value
+
     def _api_configuration(self):
         """Map supplied options to API keys and record empty-value clears."""
         parameters = {}
@@ -463,31 +515,10 @@ class ProxmoxSdnZoneModule(ProxmoxResourceModule):
             value = self.module.params.get(option)
             if value is None:
                 continue
-            if option in COMMA_LIST_OPTIONS or option in ARRAY_OPTIONS:
-                canonicalize = self._canonical_list if option in COMMA_LIST_OPTIONS else self._canonical_array
-                values = canonicalize(value)
-                if not values:
-                    clear_fields.append(api_name)
-                    continue
-                value = ",".join(values) if option in COMMA_LIST_OPTIONS else values
-            elif option in CLEARABLE_INTEGER_OPTIONS:
-                if value == "":
-                    clear_fields.append(api_name)
-                    continue
-                if isinstance(value, bool):
-                    self.module.fail_json(msg="{0} must be an integer or an empty string.".format(option))
-                if isinstance(value, str):
-                    try:
-                        value = int(value, 10)
-                    except ValueError:
-                        self.module.fail_json(msg="{0} must be an integer or an empty string.".format(option))
-                elif not isinstance(value, int):
-                    self.module.fail_json(msg="{0} must be an integer or an empty string.".format(option))
-            elif isinstance(value, str) and not value:
+            value = self._normalize_api_option(option, value)
+            if value is None:
                 clear_fields.append(api_name)
                 continue
-            elif isinstance(value, bool):
-                value = int(value)
             parameters[api_name] = value
         return parameters, clear_fields
 
@@ -515,15 +546,29 @@ class ProxmoxSdnZoneModule(ProxmoxResourceModule):
             if value is None or value == "":
                 self.module.fail_json(msg="SDN zone type {0} requires {1}.".format(zone_type, option))
         if zone_type == "vxlan":
-            has_peers = bool(effective.get("peers"))
-            has_fabric = bool(effective.get("fabric"))
-            if has_peers == has_fabric:
-                self.module.fail_json(msg="VXLAN zones require exactly one of peers or fabric.")
+            self._validate_vxlan_underlay(effective)
+
+    def _validate_vxlan_underlay(self, effective):
+        """Require exactly one of peers or fabric for a VXLAN zone."""
+        has_peers = bool(effective.get("peers"))
+        has_fabric = bool(effective.get("fabric"))
+        if has_peers == has_fabric:
+            self.module.fail_json(msg="VXLAN zones require exactly one of peers or fabric.")
 
     def get_update_parameters(self, resource):
         """Return only changed API values and explicit/default resets."""
         desired, clear_fields = self._api_configuration()
-        updates = self.get_parameter_updates(self._comparison_resource(resource), desired, ZONE_DEFAULTS)
+        comparison_resource = self._comparison_resource(resource)
+        comparison_desired = self._comparison_resource(desired)
+        updates = self.get_parameter_updates(
+            comparison_resource, comparison_desired, ZONE_DEFAULTS
+        )
+        if "route" in updates:
+            updates["route"] = desired["route"]
+        if "dnszone" in updates and "dns" not in clear_fields:
+            dns_plugin = desired.get("dns", resource.get("dns"))
+            if dns_plugin:
+                updates.setdefault("dns", dns_plugin)
         deletions = [value for value in updates.get("delete", "").split(",") if value]
         for api_name in clear_fields:
             current = resource.get(api_name)
@@ -546,7 +591,11 @@ class ProxmoxSdnZoneModule(ProxmoxResourceModule):
         for option in ARRAY_OPTIONS:
             api_name = ZONE_OPTION_API_NAMES[option]
             if api_name in comparable:
-                comparable[api_name] = self._canonical_array(comparable[api_name])
+                values = self._canonical_array(comparable[api_name])
+                if option == "route":
+                    comparable[api_name] = sorted({self._canonical_route(value) for value in values})
+                else:
+                    comparable[api_name] = values
         return comparable
 
     def create_resource(self):

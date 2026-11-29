@@ -29,6 +29,48 @@ def test_create_zone_omits_defaults_and_predicts_without_writing(sdn_zone_enviro
     client.validate_pve_permissions.assert_called_once_with(api, "/sdn/zones")
 
 
+def test_create_route_readback_ignores_property_field_order(sdn_zone_environment):
+    route = "via=192.0.2.1,prefix=198.51.100.0/24"
+    canonical_route = "prefix=198.51.100.0/24,via=192.0.2.1"
+    module, client, api = sdn_zone_environment(type="simple", dedicated_vrf=True, route=[route])
+
+    def post_with_canonical_route(**parameters):
+        api.writes.append(("POST", parameters))
+        record = dict(parameters, route=[canonical_route], digest="digest-1")
+        api.records[parameters["zone"]] = record
+
+    api.post = Mock(side_effect=post_with_canonical_route)
+    handler = ProxmoxSdnZoneModule(module, client)
+
+    with pytest.raises(module.Exit) as result:
+        handler.execute()
+
+    assert result.value.args[0]["changed"] is True
+    assert result.value.args[0]["zone"]["route"] == [canonical_route]
+    assert api.writes == [("POST", {
+        "zone": "office", "type": "simple", "dedicated-vrf": 1, "route": [route],
+    })]
+
+    with pytest.raises(module.Exit) as repeated_result:
+        handler.execute()
+
+    assert repeated_result.value.args[0]["changed"] is False
+    assert len(api.writes) == 1
+
+
+def test_route_update_preserves_requested_property_strings(sdn_zone_environment):
+    requested_route = "via=192.0.2.2,prefix=198.51.100.0/24"
+    current_route = "prefix=198.51.100.0/24,via=192.0.2.1"
+    module, client, _api = sdn_zone_environment(
+        type="simple", dedicated_vrf=True, route=[requested_route],
+    )
+    handler = ProxmoxSdnZoneModule(module, client)
+
+    updates = handler.get_update_parameters({"dedicated-vrf": 1, "route": [current_route]})
+
+    assert updates == {"route": [requested_route]}
+
+
 def test_missing_zone_is_discovered_from_the_collection_list(sdn_zone_environment):
     module, client, api = sdn_zone_environment(type="simple")
     handler = ProxmoxSdnZoneModule(module, client)
@@ -52,6 +94,27 @@ def test_update_maps_options_uses_digest_and_verifies_readback(sdn_zone_environm
     assert result.value.args[0]["zone"]["bridge-disable-mac-learning"] == 1
     assert api.writes == [("PUT", "office", {
         "bridge": "vmbr1", "bridge-disable-mac-learning": 1, "digest": "digest-1",
+    })]
+
+
+@pytest.mark.parametrize("dns_parameter", [None, "dns1"])
+def test_dnszone_update_includes_effective_dns_plugin(sdn_zone_environment, dns_parameter):
+    record = {
+        "zone": "office", "type": "simple", "dns": "dns1",
+        "dnszone": "old.example", "digest": "digest-1",
+    }
+    parameters = {"records": {"office": record}, "type": "simple", "dnszone": "new.example"}
+    if dns_parameter is not None:
+        parameters["dns"] = dns_parameter
+    module, client, api = sdn_zone_environment(**parameters)
+    handler = ProxmoxSdnZoneModule(module, client)
+
+    with pytest.raises(module.Exit) as result:
+        handler.execute()
+
+    assert result.value.args[0]["changed"] is True
+    assert api.writes == [("PUT", "office", {
+        "dns": "dns1", "dnszone": "new.example", "digest": "digest-1",
     })]
 
 
@@ -93,6 +156,31 @@ def test_empty_mtu_clears_optional_integer(sdn_zone_environment, check_mode):
     assert api.writes == ([] if check_mode else [("PUT", "office", {
         "delete": "mtu", "digest": "digest-1",
     })])
+
+
+def test_api_configuration_normalizes_values_and_records_clears(sdn_zone_environment):
+    module, client, _api = sdn_zone_environment(
+        nodes="pve02, pve01, pve02", mtu="1450", dnszone="", dedicated_vrf=True,
+        route=[], vxlan_port="", secondary_controllers=["ctrl2", "ctrl1", "ctrl1"],
+    )
+    handler = ProxmoxSdnZoneModule(module, client)
+
+    parameters, clear_fields = handler._api_configuration()
+
+    assert parameters == {
+        "nodes": "pve01,pve02", "mtu": 1450, "dedicated-vrf": 1,
+        "secondary-controllers": ["ctrl1", "ctrl2"],
+    }
+    assert clear_fields == ["dnszone", "route", "vxlan-port"]
+
+
+@pytest.mark.parametrize("value", [True, "not-an-integer", 1.5])
+def test_api_configuration_rejects_invalid_clearable_integers(sdn_zone_environment, value):
+    module, client, _api = sdn_zone_environment(mtu=value)
+    handler = ProxmoxSdnZoneModule(module, client)
+
+    with pytest.raises(module.Fail, match="mtu must be an integer or an empty string"):
+        handler._api_configuration()
 
 
 @pytest.mark.parametrize("check_mode", [False, True])
@@ -153,6 +241,14 @@ def test_creation_validates_required_type_options(sdn_zone_environment, zone_typ
     with pytest.raises(module.Fail, match=message):
         handler.execute()
     assert api.writes == []
+
+
+@pytest.mark.parametrize("underlay", [{"peers": "192.0.2.1"}, {"fabric": "fabric1"}])
+def test_vxlan_zone_accepts_exactly_one_underlay(sdn_zone_environment, underlay):
+    module, client, _api = sdn_zone_environment(type="vxlan", **underlay)
+    handler = ProxmoxSdnZoneModule(module, client)
+
+    handler._validate_zone_configuration("vxlan")
 
 
 def test_rejects_options_not_supported_by_zone_type(sdn_zone_environment):
