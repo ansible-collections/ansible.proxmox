@@ -1,0 +1,212 @@
+# Copyright: (c) 2026, Ansible Proxmox Collection contributors
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Predict creation of {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet: >-
+    {{ {'vnet': sdn_subnet_case.vnet, 'subnet': sdn_subnet_case.subnet}
+       | combine(sdn_subnet_case.create_options) }}
+  check_mode: true
+  register: sdn_subnet_create_check
+
+- name: Read subnet after predicted creation {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_create_check
+
+- name: Assert predicted create output and unchanged VNet state
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_create_check is changed
+      - sdn_subnet_create_check.subnet.cidr == sdn_subnet_case.subnet
+      - sdn_subnet_create_check.subnet.gateway == sdn_subnet_case.create_options.gateway
+      - sdn_subnet_after_create_check.subnets | length == 0
+
+- name: Create {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet: >-
+    {{ {'vnet': sdn_subnet_case.vnet, 'subnet': sdn_subnet_case.subnet}
+       | combine(sdn_subnet_case.create_options) }}
+  register: sdn_subnet_created
+
+- name: Read subnet after creation {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_create
+
+- name: Assert create output and created subnet configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_created is changed
+      - sdn_subnet_created.subnet.cidr == sdn_subnet_case.subnet
+      - sdn_subnet_created.subnet.gateway == sdn_subnet_case.create_options.gateway
+      - sdn_subnet_created.subnet['dhcp-dns-server'] == sdn_subnet_case.create_options.dhcp_dns_server
+      - sdn_subnet_created.subnet['dnszoneprefix'] == sdn_subnet_case.create_options.dnszoneprefix
+      - sdn_subnet_created.subnet['dhcp-range'] | length == 2
+      - sdn_subnet_after_create.subnets | length == 1
+      - sdn_subnet_after_create.subnets[0].cidr == sdn_subnet_case.subnet
+      - sdn_subnet_after_create.subnets[0].gateway == sdn_subnet_case.create_options.gateway
+      - sdn_subnet_after_create.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.create_options.dhcp_dns_server
+      - sdn_subnet_after_create.subnets[0]['dnszoneprefix'] == sdn_subnet_case.create_options.dnszoneprefix
+      - sdn_subnet_after_create.subnets[0]['dhcp-range'] | length == 2
+      - (sdn_subnet_after_create.subnets[0].snat | default(0) | int) == 1
+
+- name: Repeat create to verify idempotency for {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet: >-
+    {{ {'vnet': sdn_subnet_case.vnet, 'subnet': sdn_subnet_case.subnet}
+       | combine(sdn_subnet_case.create_options) }}
+  register: sdn_subnet_create_repeat
+
+- name: Read subnet after repeated create {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_create_repeat
+
+- name: Assert repeated create output and info remain unchanged
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_create_repeat is not changed
+      - sdn_subnet_create_repeat.subnet.cidr == sdn_subnet_case.subnet
+      - sdn_subnet_after_create_repeat.subnets | length == 1
+      - sdn_subnet_after_create_repeat.subnets[0].gateway == sdn_subnet_case.create_options.gateway
+      - sdn_subnet_after_create_repeat.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.create_options.dhcp_dns_server
+      - sdn_subnet_after_create_repeat.subnets[0]['dhcp-range'] | length == 2
+
+- name: Predict update of {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet: >-
+    {{ {'vnet': sdn_subnet_case.vnet, 'subnet': sdn_subnet_case.subnet}
+       | combine(sdn_subnet_case.update_options) }}
+  check_mode: true
+  register: sdn_subnet_update_check
+
+- name: Read subnet after predicted update {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_update_check
+
+- name: Assert predicted update output and unchanged live configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_update_check is changed
+      - sdn_subnet_update_check.subnet.gateway == sdn_subnet_case.update_options.gateway
+      - sdn_subnet_update_check.subnet['dhcp-dns-server'] == sdn_subnet_case.update_options.dhcp_dns_server
+      - sdn_subnet_after_update_check.subnets | length == 1
+      - sdn_subnet_after_update_check.subnets[0].gateway == sdn_subnet_case.create_options.gateway
+      - sdn_subnet_after_update_check.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.create_options.dhcp_dns_server
+
+- name: Update {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet: >-
+    {{ {'vnet': sdn_subnet_case.vnet, 'subnet': sdn_subnet_case.subnet}
+       | combine(sdn_subnet_case.update_options) }}
+  register: sdn_subnet_updated
+
+- name: Read subnet after update {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_update
+
+- name: Assert update output and updated subnet configuration
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_updated is changed
+      - sdn_subnet_updated.subnet.gateway == sdn_subnet_case.update_options.gateway
+      - sdn_subnet_updated.subnet['dhcp-dns-server'] == sdn_subnet_case.update_options.dhcp_dns_server
+      - sdn_subnet_updated.subnet['dnszoneprefix'] == sdn_subnet_case.update_options.dnszoneprefix
+      - sdn_subnet_updated.subnet['dhcp-range'] | length == 2
+      - sdn_subnet_after_update.subnets | length == 1
+      - sdn_subnet_after_update.subnets[0].gateway == sdn_subnet_case.update_options.gateway
+      - sdn_subnet_after_update.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.update_options.dhcp_dns_server
+      - sdn_subnet_after_update.subnets[0]['dnszoneprefix'] == sdn_subnet_case.update_options.dnszoneprefix
+      - sdn_subnet_after_update.subnets[0]['dhcp-range'] | length == 2
+      - (sdn_subnet_after_update.subnets[0].snat | default(0) | int) == 0
+
+- name: Repeat update to verify idempotency for {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet: >-
+    {{ {'vnet': sdn_subnet_case.vnet, 'subnet': sdn_subnet_case.subnet}
+       | combine(sdn_subnet_case.update_options) }}
+  register: sdn_subnet_update_repeat
+
+- name: Read subnet after repeated update {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_update_repeat
+
+- name: Assert repeated update output and info remain unchanged
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_update_repeat is not changed
+      - sdn_subnet_update_repeat.subnet.gateway == sdn_subnet_case.update_options.gateway
+      - sdn_subnet_after_update_repeat.subnets | length == 1
+      - sdn_subnet_after_update_repeat.subnets[0].gateway == sdn_subnet_case.update_options.gateway
+      - sdn_subnet_after_update_repeat.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.update_options.dhcp_dns_server
+
+- name: Exercise rejected subnet parameters for {{ sdn_subnet_case.subnet }}
+  ansible.builtin.include_tasks: failures.yml
+  when: sdn_subnet_case.test_failures | default(false)
+
+- name: Predict deletion of {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+    state: absent
+  check_mode: true
+  register: sdn_subnet_delete_check
+
+- name: Read subnet after predicted delete {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_delete_check
+
+- name: Assert predicted delete output and retained live subnet
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_delete_check is changed
+      - sdn_subnet_delete_check.subnet is none
+      - sdn_subnet_after_delete_check.subnets | length == 1
+      - sdn_subnet_after_delete_check.subnets[0].gateway == sdn_subnet_case.update_options.gateway
+
+- name: Delete {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+    state: absent
+  register: sdn_subnet_deleted
+
+- name: Read subnet after delete {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_delete
+
+- name: Assert delete output and absent subnet information
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_deleted is changed
+      - sdn_subnet_deleted.subnet is none
+      - sdn_subnet_after_delete.subnets | length == 0
+
+- name: Repeat delete to verify idempotency for {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+    state: absent
+  register: sdn_subnet_delete_repeat
+
+- name: Read subnet after repeated delete {{ sdn_subnet_case.subnet }}
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_case.vnet }}"
+    subnet: "{{ sdn_subnet_case.subnet }}"
+  register: sdn_subnet_after_delete_repeat
+
+- name: Assert repeated delete output and absent subnet information
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_delete_repeat is not changed
+      - sdn_subnet_delete_repeat.subnet is none
+      - sdn_subnet_after_delete_repeat.subnets | length == 0

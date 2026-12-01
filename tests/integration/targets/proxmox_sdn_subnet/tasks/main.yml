@@ -1,0 +1,131 @@
+# Copyright: (c) 2026, Ansible Proxmox Collection contributors
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Exercise SDN subnet CRUD with owned zone and VNet prerequisites
+  module_defaults:
+    group/ansible.proxmox.proxmox:
+      api_host: "{{ proxmox_api_host }}"
+      api_port: "{{ proxmox_api_port | default(8006) }}"
+      api_timeout: "{{ proxmox_api_timeout | default(omit, true) }}"
+      api_user: "{{ proxmox_api_user | default(omit, true) }}"
+      api_token_id: "{{ proxmox_api_token_id | default(omit, true) }}"
+      api_token_secret: "{{ proxmox_api_token_secret | default(omit, true) }}"
+      ca_path: "{{ proxmox_ca_path | default(omit, true) }}"
+      validate_certs: "{{ proxmox_validate_certs | default(true) }}"
+  block:
+    - name: Initialize ownership flags and unique SDN fixture IDs
+      ansible.builtin.set_fact:
+        sdn_subnet_cleanup_allowed: false
+        sdn_subnet_prerequisites_cleanup_allowed: false
+        sdn_subnet_test_zone: "s{{ integration_resource_ids[0] }}"
+        sdn_subnet_test_vnet: "n{{ integration_resource_ids[1] }}"
+
+    - name: Read zones and VNets before claiming random fixture IDs
+      block:
+        - name: List existing SDN zones
+          ansible.proxmox.proxmox_sdn_zone_info:
+          register: sdn_subnet_zone_preflight
+
+        - name: List existing SDN VNets
+          ansible.proxmox.proxmox_sdn_vnet_info:
+          register: sdn_subnet_vnet_preflight
+
+    - name: Require unused zone and VNet fixture IDs
+      ansible.builtin.assert:
+        that:
+          - sdn_subnet_test_zone not in (sdn_subnet_zone_preflight.zones | map(attribute='zone') | list)
+          - sdn_subnet_test_vnet not in (sdn_subnet_vnet_preflight.vnets | map(attribute='vnet') | list)
+        fail_msg: >-
+          Refusing to claim an existing random SDN fixture; no resources will be cleaned up.
+
+    - name: Claim only the verified zone and VNet IDs for cleanup
+      ansible.builtin.set_fact:
+        sdn_subnet_prerequisites_cleanup_allowed: true
+
+    - name: Create and independently verify the random simple-zone and VNet prerequisites
+      ansible.builtin.include_tasks: prerequisites.yml
+
+    - name: Define subnet lifecycle and DHCP failure cases
+      ansible.builtin.set_fact:
+        sdn_subnet_test_cases:
+          - name: subnet104
+            vnet: "{{ sdn_subnet_test_vnet }}"
+            subnet: 172.17.104.0/24
+            create_options:
+              gateway: 172.17.104.1
+              dhcp_dns_server: 192.0.2.54
+              dhcp_range:
+                - start_address: 172.17.104.100
+                  end_address: 172.17.104.109
+                - start_address: 172.17.104.110
+                  end_address: 172.17.104.119
+              dnszoneprefix: subnet104
+              snat: true
+            update_options:
+              gateway: 172.17.104.2
+              dhcp_dns_server: 192.0.2.53
+              dhcp_range:
+                - start_address: 172.17.104.120
+                  end_address: 172.17.104.129
+                - start_address: 172.17.104.130
+                  end_address: 172.17.104.139
+              dnszoneprefix: updated104
+              snat: false
+            test_failures: true
+          - name: subnet105
+            vnet: "{{ sdn_subnet_test_vnet }}"
+            subnet: 172.17.105.128/25
+            create_options:
+              gateway: 172.17.105.129
+              dhcp_dns_server: 192.0.2.54
+              dhcp_range:
+                - start_address: 172.17.105.200
+                  end_address: 172.17.105.209
+                - start_address: 172.17.105.210
+                  end_address: 172.17.105.219
+              dnszoneprefix: subnet105
+              snat: true
+            update_options:
+              gateway: 172.17.105.130
+              dhcp_dns_server: 192.0.2.53
+              dhcp_range:
+                - start_address: 172.17.105.220
+                  end_address: 172.17.105.229
+                - start_address: 172.17.105.230
+                  end_address: 172.17.105.239
+              dnszoneprefix: updated105
+              snat: false
+
+    - name: Check both test CIDRs are free in the newly created VNet
+      ansible.proxmox.proxmox_sdn_subnet_info:
+        vnet: "{{ sdn_subnet_test_vnet }}"
+        subnet: "{{ item.subnet }}"
+      loop: "{{ sdn_subnet_test_cases }}"
+      loop_control:
+        label: "{{ item.subnet }}"
+      register: sdn_subnet_preflight
+
+    - name: Do not claim subnets that existed before this test
+      ansible.builtin.assert:
+        that: item.subnets | length == 0
+        fail_msg: "Refusing to overwrite pre-existing test subnet {{ item.item.subnet }}."
+      loop: "{{ sdn_subnet_preflight.results }}"
+      loop_control:
+        label: "{{ item.item.subnet }}"
+
+    - name: Claim only the verified test subnet CIDRs for cleanup
+      ansible.builtin.set_fact:
+        sdn_subnet_cleanup_allowed: true
+
+    - name: Exercise each subnet CRUD lifecycle
+      ansible.builtin.include_tasks: lifecycle.yml
+      loop: "{{ sdn_subnet_test_cases }}"
+      loop_control:
+        loop_var: sdn_subnet_case
+        label: "{{ sdn_subnet_case.subnet }}"
+
+  always:
+    - name: Remove owned subnets, then their VNet and zone
+      ansible.builtin.include_tasks: cleanup.yml
+      when: sdn_subnet_prerequisites_cleanup_allowed | default(false)

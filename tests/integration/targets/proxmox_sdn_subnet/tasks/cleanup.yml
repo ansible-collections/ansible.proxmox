@@ -1,0 +1,94 @@
+# Copyright: (c) 2026, Ansible Proxmox Collection contributors
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Remove the first owned subnet before its VNet
+  ansible.proxmox.proxmox_sdn_subnet:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    subnet: 172.17.104.0/24
+    state: absent
+  register: sdn_subnet_cleanup_104
+  ignore_errors: true
+  when: sdn_subnet_cleanup_allowed | default(false)
+
+- name: Verify the first owned subnet was removed
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    subnet: 172.17.104.0/24
+  register: sdn_subnet_cleanup_info_104
+  ignore_errors: true
+  when: sdn_subnet_cleanup_allowed | default(false)
+
+- name: Remove the second owned subnet before its VNet
+  ansible.proxmox.proxmox_sdn_subnet:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    subnet: 172.17.105.128/25
+    state: absent
+  register: sdn_subnet_cleanup_105
+  ignore_errors: true
+  when: sdn_subnet_cleanup_allowed | default(false)
+
+- name: Verify the second owned subnet was removed
+  ansible.proxmox.proxmox_sdn_subnet_info:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    subnet: 172.17.105.128/25
+  register: sdn_subnet_cleanup_info_105
+  ignore_errors: true
+  when: sdn_subnet_cleanup_allowed | default(false)
+
+- name: Assert cleanup action outputs and independent subnet reads
+  ansible.builtin.assert:
+    that:
+      - not (sdn_subnet_cleanup_104.failed | default(false))
+      - sdn_subnet_cleanup_104.subnet is none
+      - not (sdn_subnet_cleanup_info_104.failed | default(false))
+      - sdn_subnet_cleanup_info_104.subnets | length == 0
+      - not (sdn_subnet_cleanup_105.failed | default(false))
+      - sdn_subnet_cleanup_105.subnet is none
+      - not (sdn_subnet_cleanup_info_105.failed | default(false))
+      - sdn_subnet_cleanup_info_105.subnets | length == 0
+  when: sdn_subnet_cleanup_allowed | default(false)
+
+- name: Remove the owned VNet after its subnets
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    state: absent
+  register: sdn_subnet_vnet_cleanup
+  ignore_errors: true
+  when: sdn_subnet_prerequisites_cleanup_allowed | default(false)
+
+- name: Verify the owned VNet was removed
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+  register: sdn_subnet_vnet_cleanup_info
+  ignore_errors: true
+  when: sdn_subnet_prerequisites_cleanup_allowed | default(false)
+
+- name: Remove the owned zone after its VNet
+  ansible.proxmox.proxmox_sdn_zone:
+    zone: "{{ sdn_subnet_test_zone }}"
+    type: simple
+    state: absent
+  register: sdn_subnet_zone_cleanup
+  ignore_errors: true
+  when: sdn_subnet_prerequisites_cleanup_allowed | default(false)
+
+- name: Verify the owned zone was removed
+  ansible.proxmox.proxmox_sdn_zone_info:
+    zone: "{{ sdn_subnet_test_zone }}"
+  register: sdn_subnet_zone_cleanup_info
+  ignore_errors: true
+  when: sdn_subnet_prerequisites_cleanup_allowed | default(false)
+
+- name: Assert prerequisite cleanup action outputs and independent reads
+  ansible.builtin.assert:
+    that:
+      - not (sdn_subnet_vnet_cleanup.failed | default(false))
+      - sdn_subnet_vnet_cleanup.vnet is none
+      - not (sdn_subnet_vnet_cleanup_info.failed | default(false))
+      - sdn_subnet_vnet_cleanup_info.vnets | length == 0
+      - not (sdn_subnet_zone_cleanup.failed | default(false))
+      - sdn_subnet_zone_cleanup.zone is none
+      - not (sdn_subnet_zone_cleanup_info.failed | default(false))
+      - sdn_subnet_zone_cleanup_info.zones | length == 0
+  when: sdn_subnet_prerequisites_cleanup_allowed | default(false)
