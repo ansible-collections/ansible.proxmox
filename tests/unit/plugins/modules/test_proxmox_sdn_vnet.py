@@ -98,6 +98,7 @@ def test_delete_and_repeated_delete(sdn_vnet_environment, exists, check_mode):
     ({"zone": "office", "tag": True}, "tag must be"),
     ({"zone": "office", "tag": 16777216}, "tag must be"),
     ({"zone": "office", "tag": "abc"}, "tag must be"),
+    ({"zone": "office", "tag": "²"}, "tag must be"),
     ({"zone": "office", "tag": ""}, "tag cannot be cleared on creation"),
     ({"zone": "office", "digest": "old"}, "digest can only"),
     ({"state": "absent", "digest": "old"}, "digest cannot"),

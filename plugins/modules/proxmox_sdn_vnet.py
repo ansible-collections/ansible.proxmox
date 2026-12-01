@@ -66,6 +66,7 @@ attributes:
 notes:
   - The API requires C(SDN.Allocate) on the relevant zone or VNet for writes.
   - A zone change requires access to the destination zone and no subnets on the VNet; subnets are never removed automatically.
+  - VNets with subnets cannot be deleted unless removed first.
   - EVPN zones do not support O(vlanaware)=V(true); use V(false) or omit the option.
   - Tag conflicts are checked against visible VNets before writes. The API remains authoritative for hidden VNets and concurrent changes.
   - The VNet API type is always C(vnet); it need not be specified.
@@ -168,6 +169,7 @@ from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_resource i
 
 VNET_OPTIONS = {"zone": "zone", "alias": "alias", "tag": "tag", "isolate_ports": "isolate-ports", "vlanaware": "vlanaware"}
 VNET_DEFAULTS = {"isolate-ports": 0, "vlanaware": 0}
+VNET_TAG_ERROR = "tag must be an integer from 1 to 16777215 or an empty string."
 
 
 class ProxmoxSdnVnetModule(ProxmoxResourceModule):
@@ -375,20 +377,38 @@ class ProxmoxSdnVnetModule(ProxmoxResourceModule):
             value = self.module.params.get(option)
             if value is None:
                 continue
-            if option == "tag":
-                if value == "":
-                    clears.append(api_name)
-                    continue
-                if isinstance(value, bool) or not str(value).isdigit() or not 1 <= int(value) <= 16777215:
-                    self.module.fail_json(msg="tag must be an integer from 1 to 16777215 or an empty string.")
-                value = int(value)
-            elif option == "alias" and value == "":
+            if self._option_requests_clear(option, value):
                 clears.append(api_name)
                 continue
-            elif option in ("isolate_ports", "vlanaware"):
-                value = int(value)
-            values[api_name] = value
+            values[api_name] = self._normalize_option(option, value)
         return values, clears
+
+    @staticmethod
+    def _option_requests_clear(option, value):
+        """Identify clear requests for the API's optional string and tag fields."""
+        return value == "" and option in ("alias", "tag")
+
+    def _normalize_option(self, option, value):
+        """Convert Python option values to their API representation."""
+        if option == "tag":
+            return self._normalize_tag(value)
+        if option in ("isolate_ports", "vlanaware"):
+            return int(value)
+        return value
+
+    def _normalize_tag(self, value):
+        """Validate and normalize an integer tag supplied as an int or decimal string."""
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            self.module.fail_json(msg=VNET_TAG_ERROR)
+        if isinstance(value, str) and not value.isdigit():
+            self.module.fail_json(msg=VNET_TAG_ERROR)
+        try:
+            tag = int(value)
+        except (TypeError, ValueError, OverflowError):
+            self.module.fail_json(msg=VNET_TAG_ERROR)
+        if not 1 <= tag <= 16777215:
+            self.module.fail_json(msg=VNET_TAG_ERROR)
+        return tag
 
     def get_update_parameters(self, resource):
         desired, clears = self._configuration()
