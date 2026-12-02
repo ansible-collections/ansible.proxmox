@@ -1,0 +1,94 @@
+# Copyright: (c) 2026, Ansible Proxmox Collection contributors
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Predict creation of the owned simple SDN zone
+  ansible.proxmox.proxmox_sdn_zone:
+    zone: "{{ sdn_subnet_test_zone }}"
+    type: simple
+    state: present
+  check_mode: true
+  register: sdn_subnet_zone_create_check
+
+- name: Read the zone after predicted creation
+  ansible.proxmox.proxmox_sdn_zone_info:
+    zone: "{{ sdn_subnet_test_zone }}"
+  register: sdn_subnet_zone_after_create_check
+
+- name: Assert predicted zone creation and no persisted zone
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_zone_create_check is changed
+      - sdn_subnet_zone_create_check.zone.zone == sdn_subnet_test_zone
+      - sdn_subnet_zone_create_check.zone.type == 'simple'
+      - sdn_subnet_zone_after_create_check.zones | length == 0
+
+- name: Create the owned simple SDN zone
+  ansible.proxmox.proxmox_sdn_zone:
+    zone: "{{ sdn_subnet_test_zone }}"
+    type: simple
+    state: present
+  register: sdn_subnet_zone_created
+
+- name: Read the created simple SDN zone
+  ansible.proxmox.proxmox_sdn_zone_info:
+    zone: "{{ sdn_subnet_test_zone }}"
+  register: sdn_subnet_zone_created_info
+
+- name: Assert zone action output and independently read zone
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_zone_created is changed
+      - sdn_subnet_zone_created.zone.zone == sdn_subnet_test_zone
+      - sdn_subnet_zone_created.zone.type == 'simple'
+      - sdn_subnet_zone_created_info is not changed
+      - sdn_subnet_zone_created_info.zones | length == 1
+      - sdn_subnet_zone_created_info.zones[0].zone == sdn_subnet_test_zone
+      - sdn_subnet_zone_created_info.zones[0].type == 'simple'
+
+- name: Predict creation of the owned VNet
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    zone: "{{ sdn_subnet_test_zone }}"
+    alias: SDN subnet integration VNet
+    state: present
+  check_mode: true
+  register: sdn_subnet_vnet_create_check
+
+- name: Read the VNet after predicted creation
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+  register: sdn_subnet_vnet_after_create_check
+
+- name: Assert predicted VNet creation and no persisted VNet
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_vnet_create_check is changed
+      - sdn_subnet_vnet_create_check.vnet.vnet == sdn_subnet_test_vnet
+      - sdn_subnet_vnet_create_check.vnet.zone == sdn_subnet_test_zone
+      - sdn_subnet_vnet_after_create_check.vnets | length == 0
+
+- name: Create the owned VNet in the simple zone
+  ansible.proxmox.proxmox_sdn_vnet:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+    zone: "{{ sdn_subnet_test_zone }}"
+    alias: SDN subnet integration VNet
+    state: present
+  register: sdn_subnet_vnet_created
+
+- name: Read the created VNet
+  ansible.proxmox.proxmox_sdn_vnet_info:
+    vnet: "{{ sdn_subnet_test_vnet }}"
+  register: sdn_subnet_vnet_created_info
+
+- name: Assert VNet action output and independently read VNet
+  ansible.builtin.assert:
+    that:
+      - sdn_subnet_vnet_created is changed
+      - sdn_subnet_vnet_created.vnet.vnet == sdn_subnet_test_vnet
+      - sdn_subnet_vnet_created.vnet.zone == sdn_subnet_test_zone
+      - sdn_subnet_vnet_created_info is not changed
+      - sdn_subnet_vnet_created_info.vnets | length == 1
+      - sdn_subnet_vnet_created_info.vnets[0].vnet == sdn_subnet_test_vnet
+      - sdn_subnet_vnet_created_info.vnets[0].zone == sdn_subnet_test_zone
+      - sdn_subnet_vnet_created_info.vnets[0].alias == 'SDN subnet integration VNet'

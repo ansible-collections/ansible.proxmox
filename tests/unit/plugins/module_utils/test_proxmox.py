@@ -118,25 +118,25 @@ def test_api_validation_error_identifies_unavailable_parameter_value():
         info.call_api("Updating a VM", reject_parameter, cpu="unsupported-cpu")
 
     assert failure.value.result == {
-        "msg": "unsupported-cpu value for cpu is not available",
-        "api_error": "400 Bad Request: invalid CPU model",
+        "msg": "unsupported-cpu value for cpu is not available (API details: cpu: invalid value)",
+        "api_error": "400 Bad Request: invalid CPU model (API details: cpu: invalid value)",
         "error_type": "ApiValidationError",
         "status_code": 400,
     }
 
 
 @pytest.mark.parametrize(
-    ("status", "errors", "parameters"),
+    ("status", "errors", "parameters", "expected_details"),
     [
-        (400, {"memory": "invalid value"}, {"cpu": "unsupported-cpu"}),
-        (400, None, {"cpu": "unsupported-cpu"}),
-        (400, ["cpu"], {"cpu": "unsupported-cpu"}),
-        (400, {"cpu": "invalid value"}, None),
-        (403, {"cpu": "permission denied"}, {"cpu": "unsupported-cpu"}),
-        (404, {"cpu": "not found"}, {"cpu": "unsupported-cpu"}),
+        (400, {"memory": "invalid value"}, {"cpu": "unsupported-cpu"}, "memory: invalid value"),
+        (400, None, {"cpu": "unsupported-cpu"}, None),
+        (400, ["cpu"], {"cpu": "unsupported-cpu"}, "cpu"),
+        (400, {"cpu": "invalid value"}, None, "cpu: invalid value"),
+        (403, {"cpu": "permission denied"}, {"cpu": "unsupported-cpu"}, "cpu: permission denied"),
+        (404, {"cpu": "not found"}, {"cpu": "unsupported-cpu"}, "cpu: not found"),
     ],
 )
-def test_fail_request_preserves_generic_api_errors(status, errors, parameters):
+def test_fail_request_includes_structured_api_errors(status, errors, parameters, expected_details):
     exception = RuntimeError("server rejected request")
     exception.status_code = status
     exception.errors = errors
@@ -145,12 +145,87 @@ def test_fail_request_preserves_generic_api_errors(status, errors, parameters):
     with pytest.raises(FailJson) as failure:
         client.fail_request("Updating a VM", exception, parameters=parameters)
 
+    expected_error = "server rejected request"
+    expected_message = "Updating a VM failed: {0}".format(expected_error)
+    if expected_details:
+        expected_error += " (API details: {0})".format(expected_details)
+        expected_message += " (API details: {0})".format(expected_details)
     assert failure.value.result == {
-        "msg": "Updating a VM failed: server rejected request",
-        "api_error": "server rejected request",
+        "msg": expected_message,
+        "api_error": expected_error,
         "error_type": "RuntimeError",
         "status_code": status,
     }
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [
+        {"dhcp-range": "start-address 172.17.104.200 is not in subnet 172.17.104.0/25"},
+        "dhcp-range: start-address 172.17.104.200 is not in subnet 172.17.104.0/25",
+    ],
+)
+def test_fail_request_includes_server_validation_details(errors):
+    exception = RuntimeError(
+        "500 Internal Server Error: update sdn subnet object failed: 400 Parameter verification failed."
+    )
+    exception.status_code = 500
+    exception.errors = errors
+    client = proxmox.ProxmoxClient(FakeModule())
+
+    with pytest.raises(FailJson) as failure:
+        client.fail_request("Updating SDN subnet", exception, parameters={"dhcp-range": []})
+
+    detail = "dhcp-range: start-address 172.17.104.200 is not in subnet 172.17.104.0/25"
+    assert detail in failure.value.result["msg"]
+    assert detail in failure.value.result["api_error"]
+    assert failure.value.result["status_code"] == 500
+
+
+@pytest.mark.parametrize(
+    ("status", "response_body"),
+    [
+        (
+            500,
+            (
+                '{"data":null,"success":0,"message":"update sdn subnet object failed: '
+                '400 Parameter verification failed.\\ndhcp-range: start-address '
+                '172.17.104.10 is not in subnet 172.17.104.128/25\\n","status":500}'
+            ),
+        ),
+        (
+            400,
+            (
+                '{"data":null,"errors":{"dhcp-range":"start-address '
+                '172.17.104.10 is not in subnet 172.17.104.128/25"}}'
+            ),
+        ),
+    ],
+)
+def test_client_includes_raw_api_response_details_when_sdk_exception_omits_them(
+    monkeypatch, status, response_body
+):
+    session = Mock()
+    session.hooks = {"response": []}
+    api = Mock()
+    api._store = {"session": session}
+    monkeypatch.setattr(proxmox, "ProxmoxAPI", Mock(return_value=api))
+    client = proxmox.ProxmoxClient(FakeModule(connection_params()))
+    client.get_api()
+
+    detail = "start-address 172.17.104.10 is not in subnet 172.17.104.128/25"
+    response = Mock(status_code=status, text=response_body)
+    session.hooks["response"][0](response)
+    exception = RuntimeError(
+        "500 Internal Server Error: create sdn subnet object failed: 400 Parameter verification failed."
+    )
+    exception.status_code = status
+
+    with pytest.raises(FailJson) as failure:
+        client.fail_request("Creating SDN subnet", exception)
+
+    assert detail in failure.value.result["msg"]
+    assert detail in failure.value.result["api_error"]
 
 
 @pytest.mark.parametrize("changed", [False, True])

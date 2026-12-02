@@ -1,0 +1,73 @@
+# Copyright: (c) 2026, Ansible Proxmox Collection contributors
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Reject DHCP ranges outside {{ sdn_subnet_case.subnet }}
+  block:
+    - name: Attempt to set an out-of-range DHCP pool
+      ansible.proxmox.proxmox_sdn_subnet:
+        vnet: "{{ sdn_subnet_case.vnet }}"
+        subnet: "{{ sdn_subnet_case.subnet }}"
+        dhcp_range:
+          - start_address: 172.17.105.10
+            end_address: 172.17.105.20
+
+    - name: Fail if Proxmox accepts an out-of-range DHCP pool
+      ansible.builtin.fail:
+        msg: Proxmox accepted DHCP addresses outside the subnet.
+  rescue:
+    - name: Assert the failed action includes Proxmox's DHCP validation detail
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.failed | default(false)
+          - "'dhcp-range' in ansible_failed_result.msg"
+          - "'172.17.105.10' in ansible_failed_result.msg"
+          - "'not in subnet' in ansible_failed_result.msg"
+
+    - name: Read subnet after rejected DHCP update
+      ansible.proxmox.proxmox_sdn_subnet_info:
+        vnet: "{{ sdn_subnet_case.vnet }}"
+        subnet: "{{ sdn_subnet_case.subnet }}"
+      register: sdn_subnet_after_bad_dhcp
+
+    - name: Assert rejected DHCP update left the subnet unchanged
+      ansible.builtin.assert:
+        that:
+          - sdn_subnet_after_bad_dhcp.subnets | length == 1
+          - sdn_subnet_after_bad_dhcp.subnets[0].gateway == sdn_subnet_case.update_options.gateway
+          - sdn_subnet_after_bad_dhcp.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.update_options.dhcp_dns_server
+          - sdn_subnet_after_bad_dhcp.subnets[0]['dhcp-range'] | length == 2
+
+- name: Reject gateways outside {{ sdn_subnet_case.subnet }}
+  block:
+    - name: Attempt to set a gateway outside the subnet
+      ansible.proxmox.proxmox_sdn_subnet:
+        vnet: "{{ sdn_subnet_case.vnet }}"
+        subnet: "{{ sdn_subnet_case.subnet }}"
+        gateway: 172.17.105.1
+
+    - name: Fail if Proxmox accepts a gateway outside the subnet
+      ansible.builtin.fail:
+        msg: Proxmox accepted a gateway outside the subnet.
+  rescue:
+    - name: Assert the failed action includes Proxmox's gateway validation detail
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_result.failed | default(false)
+          - "'gateway' in ansible_failed_result.msg"
+          - "'172.17.105.1' in ansible_failed_result.msg"
+          - "'subnet' in ansible_failed_result.msg"
+
+    - name: Read subnet after rejected gateway update
+      ansible.proxmox.proxmox_sdn_subnet_info:
+        vnet: "{{ sdn_subnet_case.vnet }}"
+        subnet: "{{ sdn_subnet_case.subnet }}"
+      register: sdn_subnet_after_bad_gateway
+
+    - name: Assert rejected gateway update left the subnet unchanged
+      ansible.builtin.assert:
+        that:
+          - sdn_subnet_after_bad_gateway.subnets | length == 1
+          - sdn_subnet_after_bad_gateway.subnets[0].gateway == sdn_subnet_case.update_options.gateway
+          - sdn_subnet_after_bad_gateway.subnets[0]['dhcp-dns-server'] == sdn_subnet_case.update_options.dhcp_dns_server
+          - sdn_subnet_after_bad_gateway.subnets[0]['dhcp-range'] | length == 2
