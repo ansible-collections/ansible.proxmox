@@ -6,6 +6,8 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
+import time
+
 from .proxmox_action import ProxmoxActionModule
 from .proxmox_base import ProxmoxBase
 from .proxmox_info import ProxmoxInfoModule
@@ -173,6 +175,44 @@ class ProxmoxPower(ProxmoxBase):
         if status is None:
             self.module.fail_json(msg="Unable to verify {0} power state; refusing to {1}.".format(self.guest_label, operation))
 
+    def wait_for_powerstate(self, expected, action, task_upid, poll_interval=1):
+        """Poll the guest status until a transient action reaches its target state.
+
+        Args:
+            expected: Normalized power state to wait for.
+            action: Power action that initiated the state transition.
+            task_upid: Completed Proxmox task identifier.
+            poll_interval: Seconds between status requests.
+
+        Returns:
+            The expected normalized power state.
+        """
+        timeout = self.module.params.get("task_timeout")
+        if timeout is None:
+            timeout = 300
+        if timeout < 0:
+            self.module.fail_json(msg="task_timeout must be zero or greater")
+        if poll_interval <= 0:
+            raise ValueError("poll_interval must be greater than zero")
+
+        deadline = time.monotonic() + timeout if timeout else None
+        vmid = self.module.params["vmid"]
+        while True:
+            status = self.get_powerstate()
+            if status == expected:
+                return status
+            if deadline is not None and time.monotonic() >= deadline:
+                self.client.fail_request(
+                    "Timed out waiting for {0} {1} to reach the {2} state after {3}.".format(
+                        self.guest_label, vmid, expected, action
+                    ),
+                    task=task_upid,
+                    timeout=timeout,
+                    expected_powerstate=expected,
+                    observed_powerstate=status,
+                )
+            time.sleep(poll_interval)
+
     def require_stopped(self, status, operation):
         """Guard operations that cannot be performed on a powered-on VM.
 
@@ -282,10 +322,13 @@ class ProxmoxPower(ProxmoxBase):
             self.client.fail_request("{0} {1} did not return a task UPID.".format(self.guest_label, action))
         task = ProxmoxTask(self.module, client=self.client)
         task.wait_for_task(result, include_log_on_failure=True)
-        status = self.get_powerstate()
         expected = self.POWER_STATES[action]
-        if status != expected:
-            self.client.fail_request("{0} {1} did not reach the {2} state.".format(self.guest_label, vmid, expected))
+        if action in ("reboot", "reset"):
+            self.wait_for_powerstate(expected, action, result)
+        else:
+            status = self.get_powerstate()
+            if status != expected:
+                self.client.fail_request("{0} {1} did not reach the {2} state.".format(self.guest_label, vmid, expected))
         return result, expected
 
 
