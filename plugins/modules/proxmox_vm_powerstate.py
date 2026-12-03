@@ -15,6 +15,7 @@ description:
   - Manages a virtual machine's power state through the Proxmox VE API.
   - Discovers the node containing the VM from its cluster-wide identifier.
   - Waits for asynchronous power tasks and verifies the resulting state.
+  - For V(reset) and V(reboot), polls until Proxmox reports the VM as running.
 version_added: "1.0.0"
 author:
   - Steve Fulmer (@stevefulme1)
@@ -49,6 +50,7 @@ attributes:
 notes:
   - The API identity must be able to discover the VM and read its status and must have VM.PowerMgmt on the VM.
   - Graceful shutdown and reboot require a guest that responds to the corresponding Proxmox request.
+  - Waiting for V(running) confirms the VM is running in Proxmox; it does not wait for the guest OS or its services to finish booting.
   - Hibernation requires storage suitable for saving the VM's memory state.
 """
 

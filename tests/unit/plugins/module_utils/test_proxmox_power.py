@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox import ProxmoxClient
+from ansible_collections.ansible.proxmox.plugins.module_utils import proxmox_power
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_power import (
     ProxmoxPower,
     ProxmoxPowerstateActionModule,
@@ -295,10 +296,12 @@ def test_set_state_requires_successful_upid_and_expected_status(action, endpoint
         wrong_status: Valid status mapping that does not match the action target.
         monkeypatch: Pytest fixture for replacing task waiting.
     """
-    power, api = make_power()
+    power, api = make_power(task_timeout=1)
     qemu = api.nodes.return_value.qemu.return_value
     wait = Mock()
     monkeypatch.setattr(ProxmoxTask, "wait_for_task", wait)
+    if action in ("reset", "reboot"):
+        monkeypatch.setattr(proxmox_power.time, "monotonic", Mock(side_effect=[0, 1]))
     post = getattr(qemu.status, endpoint).post
 
     post.return_value = None
@@ -311,7 +314,84 @@ def test_set_state_requires_successful_upid_and_expected_status(action, endpoint
     with pytest.raises(RuntimeError, match="module failed"):
         power.set_state(action)
     wait.assert_called_once_with(post.return_value, include_log_on_failure=True)
-    assert "did not reach" in power.module.fail_json.call_args.kwargs["msg"]
+    if action in ("reset", "reboot"):
+        assert "Timed out waiting" in power.module.fail_json.call_args.kwargs["msg"]
+    else:
+        assert "did not reach" in power.module.fail_json.call_args.kwargs["msg"]
+
+
+@pytest.mark.parametrize(
+    "guest_type,action,stopped_status,running_status",
+    [
+        ("qemu", "reset", {"status": "stopped", "qmpstatus": "stopped"}, {"status": "running", "qmpstatus": "running"}),
+        ("qemu", "reboot", {"status": "stopped", "qmpstatus": "stopped"}, {"status": "running", "qmpstatus": "running"}),
+        ("lxc", "reboot", {"status": "stopped"}, {"status": "running"}),
+    ],
+)
+def test_set_state_polls_transient_actions_until_running(guest_type, action, stopped_status, running_status, monkeypatch):
+    """Wait through a temporary stopped response after reboot or reset.
+
+    Args:
+        guest_type: Proxmox guest API family to use.
+        action: Transient power operation under test.
+        stopped_status: Status returned before the guest starts again.
+        running_status: Status returned after the guest starts.
+        monkeypatch: Pytest fixture for replacing task polling and sleeping.
+    """
+    existing, api = make_power(task_timeout=10)
+    power = ProxmoxPower(existing.module, client=existing.client, guest_type=guest_type)
+    guest = getattr(api.nodes.return_value, guest_type).return_value
+    upid = "UPID:pve01:{0}".format(action)
+    getattr(guest.status, action).post.return_value = upid
+    guest.status.current.get.side_effect = [stopped_status, running_status]
+    wait = Mock()
+    sleep = Mock()
+    monkeypatch.setattr(ProxmoxTask, "wait_for_task", wait)
+    monkeypatch.setattr(proxmox_power.time, "sleep", sleep)
+
+    assert power.set_state(action) == (upid, "running")
+
+    wait.assert_called_once_with(upid, include_log_on_failure=True)
+    assert guest.status.current.get.call_count == 2
+    sleep.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize(
+    "guest_type,action,stopped_status",
+    [
+        ("qemu", "reset", {"status": "stopped", "qmpstatus": "stopped"}),
+        ("qemu", "reboot", {"status": "stopped", "qmpstatus": "stopped"}),
+        ("lxc", "reboot", {"status": "stopped"}),
+    ],
+)
+def test_set_state_fails_with_details_when_transient_action_times_out(guest_type, action, stopped_status, monkeypatch):
+    """Report the last known status if a reboot or reset never returns to running.
+
+    Args:
+        guest_type: Proxmox guest API family to use.
+        action: Transient power operation under test.
+        stopped_status: Status that remains after the task completes.
+        monkeypatch: Pytest fixture for replacing task polling and sleeping.
+    """
+    existing, api = make_power(task_timeout=1)
+    power = ProxmoxPower(existing.module, client=existing.client, guest_type=guest_type)
+    guest = getattr(api.nodes.return_value, guest_type).return_value
+    upid = "UPID:pve01:{0}".format(action)
+    getattr(guest.status, action).post.return_value = upid
+    guest.status.current.get.return_value = stopped_status
+    monkeypatch.setattr(ProxmoxTask, "wait_for_task", Mock())
+    monkeypatch.setattr(proxmox_power.time, "monotonic", Mock(side_effect=[0, 1]))
+
+    with pytest.raises(RuntimeError, match="module failed"):
+        power.set_state(action)
+
+    failure = power.module.fail_json.call_args.kwargs
+    assert "Timed out waiting" in failure["msg"]
+    assert failure["task"] == upid
+    assert failure["timeout"] == 1
+    assert failure["expected_powerstate"] == "running"
+    assert failure["observed_powerstate"] == "stopped"
+    guest.status.current.get.assert_called_once_with()
 
 
 def test_set_state_does_not_check_status_when_task_fails(monkeypatch):

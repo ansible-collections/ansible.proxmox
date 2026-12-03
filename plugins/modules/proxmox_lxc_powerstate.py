@@ -15,6 +15,7 @@ description:
   - Manages an LXC container's power state through the Proxmox VE API.
   - Discovers the node containing the container from its cluster-wide identifier.
   - Waits for asynchronous power tasks and verifies the resulting state.
+  - For V(reboot), polls until Proxmox reports the container as running.
 version_added: "1.0.0"
 author:
   - Steve Fulmer (@stevefulme1)
@@ -47,6 +48,7 @@ attributes:
 notes:
   - The API identity must be able to discover the container, read its status, and use VM.PowerMgmt on the container.
   - Graceful shutdown and reboot require a guest that responds to the corresponding Proxmox request.
+  - Waiting for V(running) confirms the container is running in Proxmox; it does not wait for the guest OS or its services to finish booting.
 """
 
 EXAMPLES = r"""

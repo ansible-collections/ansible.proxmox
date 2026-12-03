@@ -15,7 +15,10 @@ options:
   task_timeout:
     description:
       - Maximum time in seconds to wait for each asynchronous Proxmox task.
-      - When omitted, the task-waiting function uses a timeout of 300 seconds.
+      - For VM and container powerstate reboot/reset actions, also applies after
+        task completion while waiting for the guest to reach the running state.
+      - The task wait and resulting-state wait each have their own timeout period.
+      - When omitted, each wait uses a timeout of 300 seconds.
       - Set to C(0) to wait indefinitely. Negative values are not allowed.
       - Increase this value for large disks or slow storage when a finite timeout is preferred.
       - Reaching this timeout fails the module but does not cancel the task on the Proxmox server.
