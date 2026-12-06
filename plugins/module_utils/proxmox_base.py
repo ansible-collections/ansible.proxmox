@@ -27,10 +27,29 @@ class ProxmoxBase(ABC):
             client: Optional existing ProxmoxClient; otherwise one is created.
         """
         self.module = module
-        task_timeout = module.params.get("task_timeout")
-        if task_timeout is not None and task_timeout < 0:
-            module.fail_json(msg="task_timeout must be zero or greater")
+        self.resolve_timeout()
         self.client = client or ProxmoxClient(module, service=self.service)
+
+    def resolve_timeout(self, timeout=None, parameter="task_timeout", default=300):
+        """Resolve and validate a timeout using an explicit value, module option, or default.
+
+        Args:
+            timeout: Optional explicit timeout that takes precedence over the module option.
+            parameter: Module parameter to use when timeout is None.
+            default: Value to use when both timeout and the module parameter are None.
+
+        Returns:
+            The resolved timeout in seconds. A value of zero is preserved to allow
+            callers to implement an indefinite wait.
+        """
+        timeout_name = "timeout" if timeout is not None else parameter
+        if timeout is None:
+            timeout = self.module.params.get(parameter)
+        if timeout is None:
+            timeout = default
+        if timeout is not None and timeout < 0:
+            self.module.fail_json(msg="{0} must be zero or greater".format(timeout_name))
+        return timeout
 
     @property
     def api(self):

@@ -50,13 +50,7 @@ class ProxmoxTask(ProxmoxBase):
         Raises:
             ValueError: If poll_interval is nonpositive or node extraction fails.
         """
-        timeout = next(
-            candidate
-            for candidate in (timeout, self.module.params.get("task_timeout"), 300)
-            if candidate is not None
-        )
-        if timeout < 0:
-            self.module.fail_json(msg="timeout must be zero or greater")
+        timeout = self.resolve_timeout(timeout=timeout)
         if poll_interval <= 0:
             raise ValueError("poll_interval must be greater than zero")
 

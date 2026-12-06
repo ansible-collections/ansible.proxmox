@@ -974,6 +974,33 @@ def test_task_timeout_is_validated_before_api_work(check_mode):
     (None, None, 300), (42, None, 42), (0, None, 0),
     (42, 10, 10), (0, 10, 10), (42, 0, 0),
 ])
+def test_resolve_timeout_uses_explicit_value_module_option_and_default(configured, explicit, expected):
+    """Verify the shared timeout resolver preserves precedence and unlimited waits.
+
+    Args:
+        configured: Module-level task timeout, or None when omitted.
+        explicit: Timeout supplied directly to the resolver.
+        expected: Expected resolved timeout in seconds.
+    """
+    task = DummyTaskModule(
+        FakeModule({"task_timeout": configured}), client=FakeClient(object()),
+    )
+
+    assert task.resolve_timeout(timeout=explicit) == expected
+
+
+def test_resolve_timeout_supports_custom_module_parameter_and_default():
+    """Allow shared timeout resolution for modules with differently named options."""
+    task = DummyTaskModule(FakeModule({"startup_timeout": 45}), client=FakeClient(object()))
+
+    assert task.resolve_timeout(parameter="startup_timeout", default=60) == 45
+    assert task.resolve_timeout(parameter="other_timeout", default=60) == 60
+
+
+@pytest.mark.parametrize("configured,explicit,expected", [
+    (None, None, 300), (42, None, 42), (0, None, 0),
+    (42, 10, 10), (0, 10, 10), (42, 0, 0),
+])
 def test_wait_for_task_resolves_shared_timeout(configured, explicit, expected, monkeypatch):
     """Verify task timeout precedence and unlimited waiting.
 

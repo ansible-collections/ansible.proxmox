@@ -288,7 +288,7 @@ def test_set_state_waits_for_upid_and_verifies_status(action, expected, timeout,
     ("hibernate", "suspend", {"status": "stopped", "qmpstatus": "stopped"}),
 ])
 def test_set_state_requires_successful_upid_and_expected_status(action, endpoint, wrong_status, monkeypatch):
-    """Verify every power action rejects missing UPIDs and incorrect final states.
+    """Verify every power action rejects missing UPIDs and times out on an incorrect final state.
 
     Args:
         action: Power action to execute.
@@ -300,8 +300,7 @@ def test_set_state_requires_successful_upid_and_expected_status(action, endpoint
     qemu = api.nodes.return_value.qemu.return_value
     wait = Mock()
     monkeypatch.setattr(ProxmoxTask, "wait_for_task", wait)
-    if action in ("reset", "reboot"):
-        monkeypatch.setattr(proxmox_power.time, "monotonic", Mock(side_effect=[0, 1]))
+    monkeypatch.setattr(proxmox_power.time, "monotonic", Mock(side_effect=[0, 1]))
     post = getattr(qemu.status, endpoint).post
 
     post.return_value = None
@@ -314,63 +313,81 @@ def test_set_state_requires_successful_upid_and_expected_status(action, endpoint
     with pytest.raises(RuntimeError, match="module failed"):
         power.set_state(action)
     wait.assert_called_once_with(post.return_value, include_log_on_failure=True)
-    if action in ("reset", "reboot"):
-        assert "Timed out waiting" in power.module.fail_json.call_args.kwargs["msg"]
-    else:
-        assert "did not reach" in power.module.fail_json.call_args.kwargs["msg"]
+    assert "Timed out waiting" in power.module.fail_json.call_args.kwargs["msg"]
 
 
 @pytest.mark.parametrize(
-    "guest_type,action,stopped_status,running_status",
+    "guest_type,action,expected,intermediate_status,target_status",
     [
-        ("qemu", "reset", {"status": "stopped", "qmpstatus": "stopped"}, {"status": "running", "qmpstatus": "running"}),
-        ("qemu", "reboot", {"status": "stopped", "qmpstatus": "stopped"}, {"status": "running", "qmpstatus": "running"}),
-        ("lxc", "reboot", {"status": "stopped"}, {"status": "running"}),
+        ("qemu", "start", "running", {"status": "stopped"}, {"status": "running", "qmpstatus": "running"}),
+        ("qemu", "stop", "stopped", {"status": "running", "qmpstatus": "running"}, {"status": "stopped"}),
+        ("qemu", "shutdown", "stopped", {"status": "running", "qmpstatus": "running"}, {"status": "stopped"}),
+        ("qemu", "reset", "running", {"status": "stopped", "qmpstatus": "stopped"}, {"status": "running", "qmpstatus": "running"}),
+        ("qemu", "reboot", "running", {"status": "stopped", "qmpstatus": "stopped"}, {"status": "running", "qmpstatus": "running"}),
+        ("qemu", "pause", "paused", {"status": "running", "qmpstatus": "running"}, {"status": "running", "qmpstatus": "paused"}),
+        ("qemu", "hibernate", "suspended", {"status": "running", "qmpstatus": "running"}, {"status": "stopped", "lock": "suspended"}),
+        ("qemu", "resume", "running", {"status": "running", "qmpstatus": "paused"}, {"status": "running", "qmpstatus": "running"}),
+        ("lxc", "start", "running", {"status": "stopped"}, {"status": "running"}),
+        ("lxc", "stop", "stopped", {"status": "running"}, {"status": "stopped"}),
+        ("lxc", "shutdown", "stopped", {"status": "running"}, {"status": "stopped"}),
+        ("lxc", "reboot", "running", {"status": "stopped"}, {"status": "running"}),
     ],
 )
-def test_set_state_polls_transient_actions_until_running(guest_type, action, stopped_status, running_status, monkeypatch):
-    """Wait through a temporary stopped response after reboot or reset.
+def test_set_state_polls_all_actions_until_target_powerstate(
+    guest_type, action, expected, intermediate_status, target_status, monkeypatch,
+):
+    """Wait through an intermediate Proxmox status for every supported power action.
 
     Args:
         guest_type: Proxmox guest API family to use.
-        action: Transient power operation under test.
-        stopped_status: Status returned before the guest starts again.
-        running_status: Status returned after the guest starts.
+        action: Power operation under test.
+        expected: Normalized target state for the power operation.
+        intermediate_status: Valid non-target status returned before the target.
+        target_status: Status returned after the target state is reached.
         monkeypatch: Pytest fixture for replacing task polling and sleeping.
     """
     existing, api = make_power(task_timeout=10)
     power = ProxmoxPower(existing.module, client=existing.client, guest_type=guest_type)
     guest = getattr(api.nodes.return_value, guest_type).return_value
     upid = "UPID:pve01:{0}".format(action)
-    getattr(guest.status, action).post.return_value = upid
-    guest.status.current.get.side_effect = [stopped_status, running_status]
+    endpoint = "suspend" if action in ("pause", "hibernate") else action
+    options = {"todisk": 1} if action == "hibernate" else {}
+    getattr(guest.status, endpoint).post.return_value = upid
+    guest.status.current.get.side_effect = [intermediate_status, target_status]
     wait = Mock()
     sleep = Mock()
     monkeypatch.setattr(ProxmoxTask, "wait_for_task", wait)
     monkeypatch.setattr(proxmox_power.time, "sleep", sleep)
 
-    assert power.set_state(action) == (upid, "running")
+    assert power.set_state(action) == (upid, expected)
 
     wait.assert_called_once_with(upid, include_log_on_failure=True)
     assert guest.status.current.get.call_count == 2
+    getattr(guest.status, endpoint).post.assert_called_once_with(**options)
     sleep.assert_called_once_with(1)
 
 
 @pytest.mark.parametrize(
-    "guest_type,action,stopped_status",
+    "guest_type,action,expected,not_target_status,observed_powerstate",
     [
-        ("qemu", "reset", {"status": "stopped", "qmpstatus": "stopped"}),
-        ("qemu", "reboot", {"status": "stopped", "qmpstatus": "stopped"}),
-        ("lxc", "reboot", {"status": "stopped"}),
+        ("qemu", "start", "running", {"status": "stopped"}, "stopped"),
+        ("qemu", "stop", "stopped", {"status": "running", "qmpstatus": "running"}, "running"),
+        ("lxc", "stop", "stopped", {"status": "running"}, "running"),
+        ("qemu", "reset", "running", {"status": "stopped", "qmpstatus": "stopped"}, "stopped"),
+        ("lxc", "reboot", "running", {"status": "stopped"}, "stopped"),
     ],
 )
-def test_set_state_fails_with_details_when_transient_action_times_out(guest_type, action, stopped_status, monkeypatch):
-    """Report the last known status if a reboot or reset never returns to running.
+def test_set_state_fails_with_details_when_target_state_times_out(
+    guest_type, action, expected, not_target_status, observed_powerstate, monkeypatch,
+):
+    """Report the last known status if a power action never reaches its target.
 
     Args:
         guest_type: Proxmox guest API family to use.
-        action: Transient power operation under test.
-        stopped_status: Status that remains after the task completes.
+        action: Power operation under test.
+        expected: Normalized target state for the power operation.
+        not_target_status: Status that remains after the task completes.
+        observed_powerstate: Normalized state reported in the timeout result.
         monkeypatch: Pytest fixture for replacing task polling and sleeping.
     """
     existing, api = make_power(task_timeout=1)
@@ -378,7 +395,7 @@ def test_set_state_fails_with_details_when_transient_action_times_out(guest_type
     guest = getattr(api.nodes.return_value, guest_type).return_value
     upid = "UPID:pve01:{0}".format(action)
     getattr(guest.status, action).post.return_value = upid
-    guest.status.current.get.return_value = stopped_status
+    guest.status.current.get.return_value = not_target_status
     monkeypatch.setattr(ProxmoxTask, "wait_for_task", Mock())
     monkeypatch.setattr(proxmox_power.time, "monotonic", Mock(side_effect=[0, 1]))
 
@@ -389,8 +406,8 @@ def test_set_state_fails_with_details_when_transient_action_times_out(guest_type
     assert "Timed out waiting" in failure["msg"]
     assert failure["task"] == upid
     assert failure["timeout"] == 1
-    assert failure["expected_powerstate"] == "running"
-    assert failure["observed_powerstate"] == "stopped"
+    assert failure["expected_powerstate"] == expected
+    assert failure["observed_powerstate"] == observed_powerstate
     guest.status.current.get.assert_called_once_with()
 
 

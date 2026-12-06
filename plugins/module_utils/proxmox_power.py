@@ -176,7 +176,7 @@ class ProxmoxPower(ProxmoxBase):
             self.module.fail_json(msg="Unable to verify {0} power state; refusing to {1}.".format(self.guest_label, operation))
 
     def wait_for_powerstate(self, expected, action, task_upid, poll_interval=1):
-        """Poll the guest status until a transient action reaches its target state.
+        """Poll the guest status until a power action reaches its target state.
 
         Args:
             expected: Normalized power state to wait for.
@@ -187,11 +187,7 @@ class ProxmoxPower(ProxmoxBase):
         Returns:
             The expected normalized power state.
         """
-        timeout = self.module.params.get("task_timeout")
-        if timeout is None:
-            timeout = 300
-        if timeout < 0:
-            self.module.fail_json(msg="task_timeout must be zero or greater")
+        timeout = self.resolve_timeout()
         if poll_interval <= 0:
             raise ValueError("poll_interval must be greater than zero")
 
@@ -323,12 +319,7 @@ class ProxmoxPower(ProxmoxBase):
         task = ProxmoxTask(self.module, client=self.client)
         task.wait_for_task(result, include_log_on_failure=True)
         expected = self.POWER_STATES[action]
-        if action in ("reboot", "reset"):
-            self.wait_for_powerstate(expected, action, result)
-        else:
-            status = self.get_powerstate()
-            if status != expected:
-                self.client.fail_request("{0} {1} did not reach the {2} state.".format(self.guest_label, vmid, expected))
+        self.wait_for_powerstate(expected, action, result)
         return result, expected
 
 
