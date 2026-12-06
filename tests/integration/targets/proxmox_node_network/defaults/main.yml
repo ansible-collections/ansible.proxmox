@@ -1,0 +1,219 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+network_test_node: pve02
+network_test_marker: "Ansible node network integration {{ integration_resource_ids | join('-') }}"
+network_test_integer_fields:
+  - autostart
+  - bridge_vlan_aware
+  - mtu
+  - vlan-id
+  - ovs_tag
+network_test_expected_defaults:
+  autostart: 0
+network_test_ifaces:
+  - vmbr100
+  - bond100
+  - vlan100
+  - vmbr200
+  - bond200
+  - port200
+network_test_cleanup_order:
+  - vlan100
+  - bond100
+  - vmbr100
+  - port200
+  - bond200
+  - vmbr200
+network_test_cases:
+  - iface: vmbr100
+    type: bridge
+    comments: "{{ network_test_marker }} vmbr100"
+    create:
+      bridge_ports: []
+      bridge_vlan_aware: true
+      bridge_vids: "100-110"
+      cidr: 192.0.2.100/24
+      cidr6: fd53:7c9e:47::100/64
+      mtu: 1500
+      autostart: false
+      comments: "{{ network_test_marker }} vmbr100"
+    expected_create:
+      type: bridge
+      bridge_vlan_aware: 1
+      bridge_vids: "100-110"
+      cidr: 192.0.2.100/24
+      cidr6: fd53:7c9e:47::100/64
+      mtu: 1500
+      autostart: 0
+      comments: "{{ network_test_marker }} vmbr100"
+    update:
+      bridge_ports: []
+      bridge_vlan_aware: true
+      bridge_vids: "200-210"
+      cidr: 198.51.100.100/24
+      cidr6: fd53:7c9e:47::101/64
+      mtu: 1600
+      autostart: true
+      comments: "{{ network_test_marker }} vmbr100"
+    expected_update:
+      type: bridge
+      bridge_vlan_aware: 1
+      bridge_vids: "200-210"
+      cidr: 198.51.100.100/24
+      cidr6: fd53:7c9e:47::101/64
+      mtu: 1600
+      autostart: 1
+      comments: "{{ network_test_marker }} vmbr100"
+  - iface: bond100
+    type: bond
+    comments: "{{ network_test_marker }} bond100"
+    create:
+      slaves: []
+      bond_mode: balance-xor
+      bond_xmit_hash_policy: layer2
+      mtu: 1500
+      autostart: false
+      comments: "{{ network_test_marker }} bond100"
+    expected_create:
+      type: bond
+      bond_mode: balance-xor
+      bond_xmit_hash_policy: layer2
+      mtu: 1500
+      autostart: 0
+      comments: "{{ network_test_marker }} bond100"
+    update:
+      slaves: []
+      bond_mode: 802.3ad
+      bond_xmit_hash_policy: layer2+3
+      mtu: 1600
+      autostart: true
+      comments: "{{ network_test_marker }} bond100"
+    expected_update:
+      type: bond
+      bond_mode: 802.3ad
+      bond_xmit_hash_policy: layer2+3
+      mtu: 1600
+      autostart: 1
+      comments: "{{ network_test_marker }} bond100"
+  - iface: vlan100
+    type: vlan
+    comments: "{{ network_test_marker }} vlan100"
+    create:
+      vlan_raw_device: bond100
+      vlan_id: 100
+      mtu: 1450
+      autostart: false
+      comments: "{{ network_test_marker }} vlan100"
+    expected_create:
+      type: vlan
+      vlan-raw-device: bond100
+      vlan-id: 100
+      mtu: 1450
+      autostart: 0
+      comments: "{{ network_test_marker }} vlan100"
+    update:
+      vlan_raw_device: bond100
+      vlan_id: 100
+      mtu: 1500
+      autostart: true
+      comments: "{{ network_test_marker }} vlan100"
+    expected_update:
+      type: vlan
+      vlan-raw-device: bond100
+      vlan-id: 100
+      mtu: 1500
+      autostart: 1
+      comments: "{{ network_test_marker }} vlan100"
+  - iface: vmbr200
+    type: OVSBridge
+    comments: "{{ network_test_marker }} vmbr200"
+    create:
+      ovs_ports: []
+      ovs_options: datapath_type=netdev
+      mtu: 1500
+      autostart: false
+      comments: "{{ network_test_marker }} vmbr200"
+    expected_create:
+      type: OVSBridge
+      ovs_options: datapath_type=netdev
+      mtu: 1500
+      autostart: 0
+      comments: "{{ network_test_marker }} vmbr200"
+    update:
+      ovs_ports: []
+      ovs_options: datapath_type=system
+      mtu: 1600
+      autostart: true
+      comments: "{{ network_test_marker }} vmbr200"
+    expected_update:
+      type: OVSBridge
+      ovs_options: datapath_type=system
+      mtu: 1600
+      autostart: 1
+      comments: "{{ network_test_marker }} vmbr200"
+  - iface: bond200
+    type: OVSBond
+    comments: "{{ network_test_marker }} bond200"
+    create:
+      ovs_bridge: vmbr200
+      ovs_bonds: []
+      ovs_tag: 200
+      bond_mode: active-backup
+      comments: "{{ network_test_marker }} bond200"
+    expected_create:
+      type: OVSBond
+      ovs_bridge: vmbr200
+      ovs_tag: 200
+      bond_mode: active-backup
+      comments: "{{ network_test_marker }} bond200"
+    update:
+      ovs_bridge: vmbr200
+      ovs_bonds: []
+      ovs_tag: 201
+      bond_mode: balance-slb
+      comments: "{{ network_test_marker }} bond200"
+    expected_update:
+      type: OVSBond
+      ovs_bridge: vmbr200
+      ovs_tag: 201
+      bond_mode: balance-slb
+      comments: "{{ network_test_marker }} bond200"
+  - iface: port200
+    type: OVSIntPort
+    comments: "{{ network_test_marker }} port200"
+    create:
+      ovs_bridge: vmbr200
+      ovs_tag: 200
+      ovs_options: vlan_mode=access
+      cidr: 192.0.2.200/24
+      cidr6: fd53:7c9e:47::200/64
+      mtu: 1500
+      comments: "{{ network_test_marker }} port200"
+    expected_create:
+      type: OVSIntPort
+      ovs_bridge: vmbr200
+      ovs_tag: 200
+      ovs_options: vlan_mode=access
+      cidr: 192.0.2.200/24
+      cidr6: fd53:7c9e:47::200/64
+      mtu: 1500
+      comments: "{{ network_test_marker }} port200"
+    update:
+      ovs_bridge: vmbr200
+      ovs_tag: 201
+      ovs_options: vlan_mode=native-untagged
+      cidr: 198.51.100.200/24
+      cidr6: fd53:7c9e:47::201/64
+      mtu: 1600
+      comments: "{{ network_test_marker }} port200"
+    expected_update:
+      type: OVSIntPort
+      ovs_bridge: vmbr200
+      ovs_tag: 201
+      ovs_options: vlan_mode=native-untagged
+      cidr: 198.51.100.200/24
+      cidr6: fd53:7c9e:47::201/64
+      mtu: 1600
+      comments: "{{ network_test_marker }} port200"

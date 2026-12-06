@@ -1,0 +1,32 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Initialize cleanup error collection
+  ansible.builtin.set_fact:
+    network_cleanup_failures: []
+
+- name: Clean owned network interfaces in dependency order
+  ansible.builtin.include_tasks: cleanup_one.yml
+  loop: "{{ network_test_cleanup_order }}"
+  loop_control:
+    loop_var: network_cleanup_iface
+    label: "{{ network_cleanup_iface }}"
+
+- name: Read final pve02 network configuration
+  ansible.proxmox.proxmox_node_network_info:
+    node: "{{ network_test_node }}"
+  register: network_final_info
+
+- name: Require successful cleanup and no remaining test interfaces
+  ansible.builtin.assert:
+    that:
+      - network_cleanup_failures == []
+      - network_final_info is not changed
+      - >-
+        network_test_ifaces
+        | intersect(network_final_info.interfaces | map(attribute='iface') | list)
+        | length == 0
+    fail_msg: >-
+      Network test cleanup failed or left test interfaces behind:
+      {{ network_cleanup_failures | join('; ') }}

@@ -107,6 +107,27 @@ by unit tests and check-mode predictions. Target defaults apply equally to local
 and CI runs; the shared configuration generator and workflow need no host-specific
 configuration.
 
+## Node network configuration integration tests
+
+Run against the designated PVE node `pve02` from the collection checkout:
+
+```bash
+ansible-test integration proxmox_node_network
+```
+
+The target exercises Linux bridge, bond and VLAN configuration, plus OVS bridge,
+bond and internal-port configuration. It uses the action and info modules for
+each check-mode prediction, create, update, idempotency check and deletion.
+The tests never apply network configuration. They run `state: reverted` before
+and after the suite to discard staged changes.
+
+**Warning:** `state: reverted` discards all pending node network changes on
+`pve02`, including changes staged by other operators. Run this target only when
+that is acceptable. The target also requires `vmbr100`, `bond100`, `vlan100`,
+`vmbr200`, `bond200` and `port200` to be unused. Cleanup removes owned
+interfaces in dependency order and verifies their absence and an empty pending
+diff.
+
 ## Shared LXC integration test prerequisites
 
 The `proxmox_lxc_template`, `proxmox_lxc_clone`, `proxmox_lxc_snapshot`, and
