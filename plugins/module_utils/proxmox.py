@@ -8,6 +8,7 @@ from __future__ import absolute_import, division, print_function
 
 __metaclass__ = type
 
+import json
 import re
 import traceback
 
@@ -186,6 +187,50 @@ class ProxmoxClient:
         self._api = None
         self._roles = None
         self._changed = False
+        self._last_api_error_body = None
+
+    def _capture_api_response(self, response, *_args, **_kwargs):
+        """Retain a bounded HTTP error body before proxmoxer reduces it to an exception."""
+        self._last_api_error_body = None
+        if getattr(response, "status_code", 0) >= 400:
+            try:
+                self._last_api_error_body = response.text[:4096]
+            except Exception:
+                pass
+        return response
+
+    @staticmethod
+    def _format_api_error_value(value):
+        """Format structured API validation data as readable field messages."""
+        if isinstance(value, dict):
+            return "; ".join(
+                "{0}: {1}".format(key, ProxmoxClient._format_api_error_value(item))
+                for key, item in value.items()
+            )
+        if isinstance(value, (list, tuple)):
+            return "; ".join(ProxmoxClient._format_api_error_value(item) for item in value)
+        return str(value)
+
+    def _get_api_response_details(self):
+        """Extract API errors from the raw response captured by the requests hook."""
+        body = self._last_api_error_body
+        if not body:
+            return None
+        try:
+            payload = json.loads(body)
+        except (TypeError, ValueError):
+            return body.strip()
+        if isinstance(payload, dict):
+            messages = []
+            for key in ("errors", "message", "error"):
+                value = payload.get(key)
+                if value:
+                    message = self._format_api_error_value(value)
+                    if message not in messages:
+                        messages.append(message)
+            if messages:
+                return "; ".join(messages)
+        return body.strip()
 
     def mark_changed(self):
         """Remember a completed mutation for subsequent failure results."""
@@ -202,22 +247,49 @@ class ProxmoxClient:
         """
         message = operation
         if exception is not None:
-            details["error_type"] = type(exception).__name__
-            status = self.exception_status(exception)
-            if status is not None:
-                details["status_code"] = status
-            api_error = str(exception)
-            details["api_error"] = api_error
-            message = "{0} failed: {1}".format(operation, api_error)
-            errors = getattr(exception, "errors", None)
-            if status == 400 and isinstance(errors, dict):
-                for parameter, value in (parameters or {}).items():
-                    if parameter in errors:
-                        message = "{0} value for {1} is not available".format(value, parameter)
-                        break
+            message, failure_details = self._request_failure(operation, exception, parameters)
+            details.update(failure_details)
         if self._changed:
             details["changed"] = True
         self.module.fail_json(msg=message, **details)
+
+    def _request_failure(self, operation, exception, parameters):
+        """Build failure message and metadata for one API exception."""
+        status = self.exception_status(exception)
+        api_error = str(exception)
+        errors = getattr(exception, "errors", None)
+        message = "{0} failed: {1}".format(operation, api_error)
+        details = {"error_type": type(exception).__name__, "api_error": api_error}
+        if status is not None:
+            details["status_code"] = status
+        if status == 400:
+            message = self._parameter_error_message(message, errors, parameters)
+        if status is not None and status >= 400:
+            message, api_error = self._append_api_error_details(message, api_error, errors)
+            details["api_error"] = api_error
+        return message, details
+
+    @staticmethod
+    def _parameter_error_message(message, errors, parameters):
+        """Explain a matching rejected 400 parameter using its requested value."""
+        if not isinstance(errors, dict):
+            return message
+        for parameter, value in (parameters or {}).items():
+            if parameter in errors:
+                return "{0} value for {1} is not available".format(value, parameter)
+        return message
+
+    def _append_api_error_details(self, message, api_error, errors):
+        """Append SDK and raw response details without losing the original failure."""
+        details = [self._format_api_error_value(errors) if errors else None, self._get_api_response_details()]
+        for detail in details:
+            if not detail:
+                continue
+            if detail not in api_error:
+                api_error = "{0} (API details: {1})".format(api_error, detail)
+            if detail not in message:
+                message = "{0} (API details: {1})".format(message, detail)
+        return message, api_error
 
     @staticmethod
     def exception_status(exception):
@@ -424,6 +496,11 @@ class ProxmoxClient:
 
         try:
             self._api = ProxmoxAPI(self.module.params["api_host"], **self.connection_options())
+            store = getattr(self._api, "_store", None)
+            session = store.get("session") if isinstance(store, dict) else None
+            hooks = getattr(session, "hooks", None)
+            if isinstance(hooks, dict):
+                hooks.setdefault("response", []).append(self._capture_api_response)
         except Exception as exception:
             self.fail_request("Initializing the Proxmox API connection", exception)
         return self._api

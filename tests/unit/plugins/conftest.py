@@ -176,6 +176,105 @@ class SdnVnetApi(SdnZoneApi):
         del self.zones.records[self.zone]
 
 
+class SdnSubnetsApi:
+    """Model VNet-scoped subnet API calls and generated subnet IDs."""
+
+    def __init__(self, records=None):
+        self.records = copy.deepcopy(records or {})
+        self.reads = []
+        self.writes = []
+        self.subnet_errors = {}
+        self.cluster = SimpleNamespace(sdn=SimpleNamespace(vnets=self))
+
+    def __call__(self, name):
+        return SdnSubnetsVnetApi(self, name)
+
+    def get(self, **query):
+        self.reads.append(("VNETS", query))
+        return [{"vnet": vnet, "zone": "office"} for vnet in self.records]
+
+
+class SdnSubnetsVnetApi:
+    def __init__(self, api, name):
+        self.api = api
+        self.name = name
+        self.subnets = SdnSubnetListApi(api, name)
+
+    def get(self, **query):
+        self.api.reads.append(("VNET", self.name, query))
+        return {"vnet": self.name, "zone": "office"}
+
+
+class SdnSubnetListApi:
+    def __init__(self, api, vnet):
+        self.api = api
+        self.vnet = vnet
+
+    def __call__(self, name):
+        return SdnSubnetApi(self.api, self.vnet, name)
+
+    def get(self, **query):
+        self.api.reads.append(("SUBNETS", self.vnet, query))
+        if self.vnet in self.api.subnet_errors:
+            raise self.api.subnet_errors[self.vnet]
+        return copy.deepcopy(list(self.api.records.get(self.vnet, {}).values()))
+
+    def post(self, **parameters):
+        self.api.writes.append(("POST", self.vnet, copy.deepcopy(parameters)))
+        cidr = parameters["subnet"]
+        name = "office-{0}".format(cidr.replace("/", "-"))
+        record = {key: value for key, value in parameters.items() if key not in ("subnet", "lock-token")}
+        record.update(cidr=cidr, subnet=name, digest="digest-1")
+        if "dhcp-range" in record:
+            record["dhcp-range"] = [dict(pair.split("=") for pair in item.split(",")) for item in record["dhcp-range"]]
+        self.api.records.setdefault(self.vnet, {})[name] = record
+
+
+class SdnSubnetApi:
+    def __init__(self, api, vnet, name):
+        self.api = api
+        self.vnet = vnet
+        self.name = name
+
+    def put(self, **parameters):
+        self.api.writes.append(("PUT", self.vnet, self.name, copy.deepcopy(parameters)))
+        record = self.api.records[self.vnet][self.name]
+        for name in parameters.get("delete", "").split(","):
+            record.pop(name, None)
+        for name, value in parameters.items():
+            if name not in ("delete", "digest", "lock-token"):
+                record[name] = value
+        record["digest"] = "digest-2"
+
+    def delete(self, **parameters):
+        self.api.writes.append(("DELETE", self.vnet, self.name, copy.deepcopy(parameters)))
+        del self.api.records[self.vnet][self.name]
+
+
+@pytest.fixture
+def sdn_subnet_environment():
+    def create(check_mode=False, records=None, **parameters):
+        params = dict(vnet="office", zone=None, subnet="192.0.2.0/24", state="present", gateway=None,
+                      dhcp_dns_server=None, dhcp_range=None, dnszoneprefix=None, snat=None, digest=None,
+                      lock_token=None, running=None, pending=None)
+        params.update(parameters)
+        module = SimpleNamespace(params=params, check_mode=check_mode, Exit=PoolExit, Fail=PoolFail)
+
+        def exit_json(**result):
+            raise PoolExit(result)
+
+        def fail_json(**result):
+            raise PoolFail(result)
+
+        module.exit_json = exit_json
+        module.fail_json = fail_json
+        client = ProxmoxClient(module)
+        api = SdnSubnetsApi(records)
+        client._api = api
+        return module, client, api
+    return create
+
+
 @pytest.fixture
 def pool_environment():
     """Build an isolated module/client/API with the real shared error handling."""
