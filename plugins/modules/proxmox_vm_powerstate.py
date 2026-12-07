@@ -14,7 +14,7 @@ short_description: Manage QEMU/KVM virtual machine power state
 description:
   - Manages a virtual machine's power state through the Proxmox VE API.
   - Discovers the node containing the VM from its cluster-wide identifier.
-  - Waits for asynchronous power tasks and verifies the resulting state.
+  - Waits for asynchronous power tasks and polls until Proxmox reports the requested power state.
 version_added: "1.0.0"
 author:
   - Steve Fulmer (@stevefulme1)
@@ -49,6 +49,7 @@ attributes:
 notes:
   - The API identity must be able to discover the VM and read its status and must have VM.PowerMgmt on the VM.
   - Graceful shutdown and reboot require a guest that responds to the corresponding Proxmox request.
+  - Power-state verification uses the VM status reported by Proxmox; V(running) does not mean the guest OS or its services are ready.
   - Hibernation requires storage suitable for saving the VM's memory state.
 """
 

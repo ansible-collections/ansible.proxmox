@@ -73,7 +73,7 @@
         - {action: reboot, expected: running, ignore_failure: true}
         # TODO: run tests on vm with operating system installed.
         # shutdown will fail on vm without an operating system and will remain "running"
-        - {action: shutdown, expected: running, ignore_failure: true}
+        - {action: shutdown, expected: running, ignore_failure: true, task_timeout: 10}
         - {action: stop, expected: stopped, repeat: true}
       loop_control:
         loop_var: power_case
@@ -87,6 +87,12 @@
         state: absent
         power_cycle: 'off'
       register: powerstate_vm_delete
+      # A previous guest power task may leave the VM lock briefly held.
+      until: >-
+        powerstate_vm_delete is not failed
+        or 'lock file' not in (powerstate_vm_delete.msg | default(''))
+      retries: 5
+      delay: 5
       when:
         - powerstate_vm_create is defined
         - powerstate_vm_create is changed

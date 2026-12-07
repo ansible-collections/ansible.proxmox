@@ -14,8 +14,16 @@
   ansible.proxmox.proxmox_vm_powerstate:
     vmid: "{{ powerstate_vmid }}"
     powerstate: "{{ power_case.action }}"
+    task_timeout: "{{ power_case.task_timeout | default(omit) }}"
   register: power_transition
   ignore_errors: "{{ power_case.ignore_failure | default(false) }}"
+  # A previous guest power task may leave the VM lock briefly held.
+  until: >-
+    power_transition is not failed
+    or power_case.action != 'stop'
+    or 'lock file' not in (power_transition.msg | default(''))
+  retries: 5
+  delay: 5
 
 - name: Assert power transition result
   ansible.builtin.assert:
