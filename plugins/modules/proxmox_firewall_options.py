@@ -236,7 +236,7 @@ OPTION_SCOPES = {
         "protection_synflood", "protection_synflood_burst", "protection_synflood_rate",
         "smurf_log_level", "tcp_flags_log_level", "tcpflags",
     )},
-    **{name: GUEST for name in ("dhcp", "ipfilter", "macfilter", "radv")},
+    **dict.fromkeys(("dhcp", "ipfilter", "macfilter", "radv"), GUEST),
 }
 BOOLEAN = {
     "ebtables", "ndp", "log_nf_conntrack", "nf_conntrack_allow_invalid", "nftables", "nosmurfs",
@@ -257,52 +257,77 @@ LIMITS = {
 class ProxmoxFirewallOptionsModule(ProxmoxFirewallScope):
     result_key = "firewall_options"
 
-    def _updates(self, current, defaults, booleans):
-        params = self.module.params
-        scope = params["scope"]
+    def _validate_option(self, name, value, scope, defaults):
+        if scope not in OPTION_SCOPES[name]:
+            self.module.fail_json(msg="{0} is not available for {1} firewall scope.".format(name, scope))
+        if name not in defaults:
+            self.module.fail_json(msg="{0} is not supported by the live {1} firewall schema.".format(name, scope))
+        if name == "enable" and (value < 0 or (scope != "cluster" and value > 1)):
+            self.module.fail_json(msg="enable must be 0 or 1 outside cluster scope, and nonnegative at cluster scope.")
+        if name in LIMITS:
+            minimum, maximum = LIMITS[name]
+            if value < minimum or (maximum is not None and value > maximum):
+                self.module.fail_json(msg="{0} is outside the API's supported range.".format(name))
+
+    def _desired_parameters(self, scope, defaults):
         desired = {}
-        for name, applicable in OPTION_SCOPES.items():
-            value = params.get(name)
+        for name in OPTION_SCOPES:
+            value = self.module.params.get(name)
             if value is None:
                 continue
-            if scope not in applicable:
-                self.module.fail_json(msg="{0} is not available for {1} firewall scope.".format(name, scope))
-            if name not in defaults:
-                self.module.fail_json(msg="{0} is not supported by the live {1} firewall schema.".format(name, scope))
-            if name == "enable" and (value < 0 or (scope != "cluster" and value > 1)):
-                self.module.fail_json(msg="enable must be 0 or 1 outside cluster scope, and nonnegative at cluster scope.")
-            if name in LIMITS:
-                minimum, maximum = LIMITS[name]
-                if value < minimum or (maximum is not None and value > maximum):
-                    self.module.fail_json(msg="{0} is outside the API's supported range.".format(name))
+            self._validate_option(name, value, scope, defaults)
             desired[name] = int(value) if name in BOOLEAN else value
-        specified = set(desired)
-        reset_helpers = scope == "node" and defaults.get("nf_conntrack_helpers") == "" and desired.get("nf_conntrack_helpers") == ""
-        if reset_helpers:
+        return desired
+
+    def _reset_helpers_to_default(self, scope, desired, defaults):
+        reset = scope == "node" and defaults.get("nf_conntrack_helpers") == "" and desired.get("nf_conntrack_helpers") == ""
+        if reset:
             desired.pop("nf_conntrack_helpers")
-        if "log_ratelimit" in desired:
-            requested = self._parse_formatted_options(desired["log_ratelimit"])
-            for key in ("0", "1"):
-                if requested.get(key) == "":
-                    requested["enable"] = requested.pop(key) or key
-            existing = self.firewall_effective_options(scope, current, defaults, booleans)["log_ratelimit"]
-            if requested and all(str(existing.get(key)) == value for key, value in requested.items()):
-                desired.pop("log_ratelimit")
-        defaults = {name: value for name, value in defaults.items() if name != "log_ratelimit"}
-        deletions = params.get("delete") or []
+        return reset
+
+    def _requested_log_ratelimit_matches(self, scope, current, desired, defaults, booleans):
+        if "log_ratelimit" not in desired:
+            return False
+        requested = self._parse_formatted_options(desired["log_ratelimit"])
+        for key in ("0", "1"):
+            if requested.get(key) == "":
+                requested["enable"] = requested.pop(key) or key
+        existing = self.firewall_effective_options(scope, current, defaults, booleans)["log_ratelimit"]
+        return bool(requested) and all(str(existing.get(key)) == value for key, value in requested.items())
+
+    def _validate_deletions(self, scope, deletions, specified):
         if len(deletions) != len(set(deletions)):
             self.module.fail_json(msg="delete must not contain duplicate option names.")
         for name in deletions:
-            if name not in OPTION_SCOPES or scope not in OPTION_SCOPES[name] or name in specified:
+            applicable = OPTION_SCOPES.get(name)
+            if applicable is None or scope not in applicable or name in specified:
                 self.module.fail_json(msg="delete contains an invalid, unavailable or simultaneously set option: {0}.".format(name))
+
+    @staticmethod
+    def _is_nondefault_value(name, current, defaults):
+        return (
+            name in current
+            and current[name] not in (None, "")
+            and not ProxmoxResourceModule.parameter_values_equal(current[name], defaults.get(name))
+        )
+
+    def _updates(self, current, defaults, booleans):
+        scope = self.module.params["scope"]
+        desired = self._desired_parameters(scope, defaults)
+        specified = set(desired)
+        reset_helpers = self._reset_helpers_to_default(scope, desired, defaults)
+        if self._requested_log_ratelimit_matches(scope, current, desired, defaults, booleans):
+            desired.pop("log_ratelimit")
+        defaults = {name: value for name, value in defaults.items() if name != "log_ratelimit"}
+        deletions = self.module.params.get("delete") or []
+        self._validate_deletions(scope, deletions, specified)
         updates = ProxmoxResourceModule.get_parameter_updates(current, desired, defaults)
         reset = set(updates.get("delete", "").split(",")) - {""}
         if reset_helpers and current.get("nf_conntrack_helpers"):
             reset.add("nf_conntrack_helpers")
-        reset.update(
-            name for name in deletions
-            if name in current and current[name] not in (None, "") and not ProxmoxResourceModule.parameter_values_equal(current[name], defaults.get(name))
-        )
+        for name in deletions:
+            if self._is_nondefault_value(name, current, defaults):
+                reset.add(name)
         if reset:
             updates["delete"] = ",".join(sorted(reset))
         return updates
@@ -329,7 +354,13 @@ class ProxmoxFirewallOptionsModule(ProxmoxFirewallScope):
 def main():
     options = firewall_scope_spec(FIREWALL_OPTION_SCOPES)
     for name in OPTION_SCOPES:
-        spec = {"type": "bool" if name in BOOLEAN else "int" if name in INTEGER else "str"}
+        if name in BOOLEAN:
+            option_type = "bool"
+        elif name in INTEGER:
+            option_type = "int"
+        else:
+            option_type = "str"
+        spec = {"type": option_type}
         if name.startswith("log_level_") or name in ("smurf_log_level", "tcp_flags_log_level"):
             spec["choices"] = LOG_LEVELS
         elif name == "policy_forward":

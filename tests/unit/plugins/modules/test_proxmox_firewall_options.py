@@ -314,16 +314,18 @@ def test_schema_fallback_url_uses_the_same_session_without_redirects(options_env
 def test_schema_request_errors_fail_before_writes(options_environment, status):
     module, client, api, _options = options_environment(policy_in="ACCEPT", check_mode=True)
     api._store["session"].get.side_effect = lambda *_args, **_kwargs: SimpleNamespace(status_code=status)
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="firewall API schema"):
-        Action(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 
 def test_missing_schema_does_not_report_guessed_defaults(options_environment):
     module, client, api, _options = options_environment()
     api._store["session"].get.side_effect = lambda *_args, **_kwargs: SimpleNamespace(status_code=404)
+    handler = Info(module, client)
     with pytest.raises(module.Fail, match="apidoc.js"):
-        Info(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 
@@ -331,24 +333,27 @@ def test_missing_schema_does_not_report_guessed_defaults(options_environment):
 def test_invalid_schema_cannot_imply_default_values(options_environment, text):
     module, client, api, _options = options_environment()
     api._store["session"].get.side_effect = lambda *_args, **_kwargs: SimpleNamespace(status_code=200, text=text)
+    handler = Info(module, client)
     with pytest.raises(module.Fail):
-        Info(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 
 def test_invalid_cluster_rate_limit_cannot_be_reported_as_effective(options_environment):
     module, client, api, options = options_environment()
     options["log_ratelimit"] = "burst=invalid"
+    handler = Info(module, client)
     with pytest.raises(module.Fail, match="invalid log rate limiting"):
-        Info(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 
 def test_invalid_cluster_ebtables_is_not_reported_as_effective(options_environment):
     module, client, api, options = options_environment()
     options["ebtables"] = "invalid"
+    handler = Info(module, client)
     with pytest.raises(module.Fail, match="invalid ebtables"):
-        Info(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 
@@ -476,8 +481,9 @@ def test_options_delete_and_digest(options_environment, firewall_run):
 )
 def test_invalid_scope_parameters_do_not_call_api(options_environment, parameters):
     module, client, api = options_environment(**parameters)[:3]
+    handler = Action(module, client)
     with pytest.raises(module.Fail):
-        Action(module, client).execute()
+        handler.execute()
     api.get.assert_not_called()
     api.put.assert_not_called()
 
@@ -493,8 +499,9 @@ def test_invalid_scope_parameters_do_not_call_api(options_environment, parameter
 ])
 def test_invalid_options_never_write(options_environment, parameters):
     module, client, api = options_environment(**parameters)[:3]
+    handler = Action(module, client)
     with pytest.raises(module.Fail):
-        Action(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 
@@ -503,16 +510,18 @@ def test_missing_resource_is_null_for_info_but_fails_action(options_environment,
     result = firewall_run(Info, module, client)
     assert result["firewall_options"] is None
     assert set(result) == {"changed", "firewall_options"}
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="does not exist"):
-        Action(module, client).execute()
+        handler.execute()
     assert all("firewall/options" not in call.args[0] for call in api.get.call_args_list)
 
 
 def test_stale_digest_and_readback_failure_preserve_mutation_state(options_environment, firewall_run):
     module, client, api, options = options_environment(enable=1, digest="stale")
     options["digest"] = "current"
+    stale_handler = Action(module, client)
     with pytest.raises(module.Fail, match="digest does not match"):
-        Action(module, client).execute()
+        stale_handler.execute()
     api.put.assert_not_called()
     module.params["digest"] = "current"
     original = api.get.side_effect
@@ -523,16 +532,18 @@ def test_stale_digest_and_readback_failure_preserve_mutation_state(options_envir
         return original(path, **values)
 
     api.get.side_effect = get
+    readback_handler = Action(module, client)
     with pytest.raises(module.Fail) as failure:
-        Action(module, client).execute()
+        readback_handler.execute()
     assert failure.value.args[0]["changed"] is True
 
 
 def test_malformed_options_response_fails(options_environment):
     module, client, api = options_environment()[:3]
     api.get.side_effect = lambda *_args, **_kwargs: []
+    handler = Info(module, client)
     with pytest.raises(module.Fail, match="invalid mapping"):
-        Info(module, client).execute()
+        handler.execute()
 
 
 def test_vnet_zone_optional_in_listing(options_environment, firewall_run):
@@ -600,8 +611,9 @@ def test_node_empty_conntrack_helpers_reset_by_deletion(options_environment, fir
 def test_write_failure_is_reported_without_changed(options_environment):
     module, client, api = options_environment(policy_in="ACCEPT")[:3]
     api.put.side_effect = ResourceException(403, "Forbidden", "write denied")
+    handler = Action(module, client)
     with pytest.raises(module.Fail) as failure:
-        Action(module, client).execute()
+        handler.execute()
     assert failure.value.args[0]["status_code"] == 403
     assert not failure.value.args[0].get("changed", False)
 
@@ -609,6 +621,7 @@ def test_write_failure_is_reported_without_changed(options_environment):
 def test_ignored_write_is_not_reported_as_success(options_environment):
     module, client, api = options_environment(policy_in="ACCEPT")[:3]
     api.put.side_effect = lambda *_args, **_kwargs: None
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="could not be verified") as failure:
-        Action(module, client).execute()
+        handler.execute()
     assert failure.value.args[0]["changed"] is True
