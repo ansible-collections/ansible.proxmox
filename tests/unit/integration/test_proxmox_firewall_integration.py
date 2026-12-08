@@ -82,3 +82,41 @@ def test_configured_guest_selection_does_not_evaluate_absent_automatic_discovery
             },
         ],
     )
+
+
+def test_firewall_options_target_exercises_live_supported_scopes():
+    path = ROOT / "tests/integration/targets/proxmox_firewall_options/tasks/main.yml"
+    tasks = yaml.safe_load(path.read_text())[0]["block"]
+    scoped = next(task for task in tasks if task["name"] == "Test cluster, node and VM firewall option scopes")
+    assert [entry["scope"] for entry in scoped["loop"]] == ["cluster", "node", "qemu"]
+    assert all(entry["option"].startswith("log_") for entry in scoped["loop"])
+    assert not any(entry["scope"] == "vnet" for entry in scoped["loop"])
+    assert not any("proxmox_sdn_vnet:" in str(task) for task in tasks)
+    assert not any("proxmox_sdn_zone:" in str(task) for task in tasks)
+
+
+def test_firewall_options_vm_cleanup_checks_preflight_and_identity(tmp_path):
+    path = ROOT / "tests/integration/targets/proxmox_firewall_options/tasks/main.yml"
+    cleanup = yaml.safe_load(path.read_text())[0]["always"]
+    removal = next(task for task in cleanup if task["name"] == "Remove the owned temporary VM")
+    expression = "(" + ") and (".join(removal["when"]) + ")"
+    cases = [
+        (False, {"skipped": True}, False),
+        (True, {"failed": True}, False),
+        (True, {"failed": False, "vms": []}, False),
+        (True, {"failed": False, "vms": [{"name": "foreign"}]}, False),
+        (True, {"failed": False, "vms": [{"name": "fwoptions-12345"}]}, True),
+    ]
+    checks = [
+        {
+            "name": "Verify VM cleanup guard case " + str(index),
+            "vars": {
+                "firewall_fixture_preflight_clear": claimed,
+                "firewall_options_vm_name": "fwoptions-12345",
+                "firewall_vm_cleanup_before": response,
+            },
+            "ansible.builtin.assert": {"that": ["({0}) == {1}".format(expression, str(expected).lower())]},
+        }
+        for index, (claimed, response, expected) in enumerate(cases)
+    ]
+    run_assertions(tmp_path, checks)

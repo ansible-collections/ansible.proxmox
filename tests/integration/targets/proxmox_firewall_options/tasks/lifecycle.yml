@@ -1,0 +1,170 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Read original firewall options for {{ firewall_context.scope }}
+  ansible.proxmox.proxmox_firewall_options_info: &scope
+    scope: '{{ firewall_context.scope }}'
+    node: '{{ firewall_context.node | default(omit) }}'
+    vmid: '{{ firewall_context.vmid | default(omit) }}'
+  register: firewall_original
+
+- name: Require existing firewall configuration for {{ firewall_context.scope }}
+  ansible.builtin.assert:
+    that:
+      - firewall_original.firewall_options is mapping
+      - firewall_original.firewall_options.enable is defined
+      - firewall_original.firewall_options[firewall_context.option] is defined
+
+- name: Verify cluster defaults are included in the firewall options
+  ansible.builtin.assert:
+    that:
+      - firewall_original.firewall_options.ebtables is defined
+      - firewall_original.firewall_options.policy_in is defined
+      - firewall_original.firewall_options.policy_out is defined
+      - firewall_original.firewall_options.policy_forward is defined
+      - "'rate=' in firewall_original.firewall_options.log_ratelimit"
+  when: firewall_context.scope == 'cluster'
+
+- name: Snapshot saved firewall options for restoration
+  ansible.proxmox.proxmox_firewall_options: *scope
+  check_mode: true
+  register: firewall_saved
+
+- name: Require a read-only saved-options snapshot
+  ansible.builtin.assert:
+    that:
+      - firewall_saved is not changed
+      - firewall_saved.firewall_options is mapping
+
+- name: Select a different logging option for {{ firewall_context.scope }}
+  ansible.builtin.set_fact:
+    firewall_test_value: >-
+      {{ ('enable=1,burst=8,rate=1/second'
+          if 'burst=7' in (firewall_original.firewall_options.log_ratelimit | default(''))
+          else 'enable=1,burst=7,rate=1/second')
+         if firewall_context.scope == 'cluster'
+         else ('debug' if firewall_original.firewall_options[firewall_context.option] | default('') == 'info' else 'info') }}
+
+- name: Exercise and restore the logging option for {{ firewall_context.scope }}
+  block:
+    - name: Predict a logging change for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options: &update
+        scope: '{{ firewall_context.scope }}'
+        node: '{{ firewall_context.node | default(omit) }}'
+        vmid: '{{ firewall_context.vmid | default(omit) }}'
+        vnet: '{{ firewall_context.vnet | default(omit) }}'
+        log_ratelimit: "{{ firewall_test_value if firewall_context.scope == 'cluster' else omit }}"
+        log_level_in: "{{ firewall_test_value if firewall_context.scope in ['node', 'qemu'] else omit }}"
+      check_mode: true
+      register: firewall_prediction
+
+    - name: Verify check mode left options untouched for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options_info: *scope
+      register: firewall_before
+
+    - name: Check action prediction and unchanged API state
+      ansible.builtin.assert:
+        that:
+          - firewall_prediction is changed
+          - >-
+            (firewall_prediction.firewall_options[firewall_context.option].split(',') | sort)
+            == (firewall_test_value.split(',') | sort)
+          - firewall_before is not changed
+          - firewall_before.firewall_options[firewall_context.option] | default('') == firewall_original.firewall_options[firewall_context.option] | default('')
+          - >-
+            firewall_before.firewall_options.policy_in | default(none)
+            == firewall_original.firewall_options.policy_in | default(none)
+
+    - name: Update the logging option for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options: *update
+      register: firewall_updated
+
+    - name: Independently read options for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options_info: *scope
+      register: firewall_after
+
+    - name: Verify the option changed for {{ firewall_context.scope }}
+      ansible.builtin.assert:
+        that:
+          - firewall_updated is changed
+          - firewall_updated.firewall_options is mapping
+          - >-
+            firewall_context.scope != 'cluster' or
+            (firewall_test_value | regex_search('burst=[0-9]+'))
+            in firewall_updated.firewall_options.log_ratelimit
+          - >-
+            firewall_context.scope == 'cluster' or
+            firewall_updated.firewall_options[firewall_context.option] == firewall_test_value
+          - firewall_after is not changed
+          - >-
+            (firewall_after.firewall_options[firewall_context.option].split(',') | sort)
+            == (firewall_test_value.split(',') | sort)
+          - >-
+            firewall_after.firewall_options.policy_in | default(none)
+            == firewall_original.firewall_options.policy_in | default(none)
+
+    - name: Reapply the same option for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options: *update
+      register: firewall_repeated
+
+    - name: Independently read options after the repeated action
+      ansible.proxmox.proxmox_firewall_options_info: *scope
+      register: firewall_repeated_info
+
+    - name: Require an idempotent update for {{ firewall_context.scope }}
+      ansible.builtin.assert:
+        that:
+          - firewall_repeated is not changed
+          - firewall_repeated.firewall_options[firewall_context.option] == firewall_updated.firewall_options[firewall_context.option]
+          - firewall_repeated_info is not changed
+          - firewall_repeated_info.firewall_options[firewall_context.option] == firewall_after.firewall_options[firewall_context.option]
+          - >-
+            firewall_repeated_info.firewall_options.policy_in | default(none)
+            == firewall_original.firewall_options.policy_in | default(none)
+
+  always:
+    - name: Restore the original option for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options: &restore
+        scope: '{{ firewall_context.scope }}'
+        node: '{{ firewall_context.node | default(omit) }}'
+        vmid: '{{ firewall_context.vmid | default(omit) }}'
+        log_ratelimit: "{{ firewall_saved.firewall_options.log_ratelimit | default(omit) if firewall_context.scope == 'cluster' else omit }}"
+        log_level_in: "{{ firewall_saved.firewall_options.log_level_in | default(omit) if firewall_context.scope in ['node', 'qemu'] else omit }}"
+        delete: "{{ [firewall_context.option] if firewall_context.option not in firewall_saved.firewall_options else omit }}"
+      register: firewall_restore_action
+      when: firewall_saved.firewall_options is mapping
+
+    - name: Verify restoration of options for {{ firewall_context.scope }}
+      ansible.proxmox.proxmox_firewall_options_info: *scope
+      register: firewall_restored
+      when: firewall_saved.firewall_options is mapping
+
+    - name: Require the original value and input policy for {{ firewall_context.scope }}
+      ansible.builtin.assert:
+        that:
+          - firewall_restore_action is not failed
+          - firewall_restore_action.firewall_options is mapping
+          - firewall_restored is not changed
+          - >-
+            firewall_restored.firewall_options[firewall_context.option] | default('')
+            == firewall_original.firewall_options[firewall_context.option] | default('')
+          - >-
+            firewall_restored.firewall_options.policy_in | default(none)
+            == firewall_original.firewall_options.policy_in | default(none)
+      when: firewall_saved.firewall_options is mapping
+
+    - name: Confirm the restored option is idempotent
+      ansible.proxmox.proxmox_firewall_options: *restore
+      register: firewall_restore_repeated
+      when: firewall_saved.firewall_options is mapping
+
+    - name: Require an unchanged restoration result
+      ansible.builtin.assert:
+        that:
+          - firewall_restore_repeated is not changed
+          - firewall_restore_repeated.firewall_options is mapping
+          - >-
+            firewall_restored.firewall_options[firewall_context.option] | default('')
+            == firewall_original.firewall_options[firewall_context.option] | default('')
+      when: firewall_saved.firewall_options is mapping

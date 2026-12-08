@@ -44,7 +44,7 @@ extends_documentation_fragment:
 - ansible.proxmox.proxmox_base
 - ansible.proxmox.proxmox_https_options
 - ansible.proxmox.proxmox_task
-- ansible.proxmox.proxmox_firewall
+- ansible.proxmox.proxmox_firewall.GUEST_SCOPES
 attributes:
   check_mode:
     support: full
