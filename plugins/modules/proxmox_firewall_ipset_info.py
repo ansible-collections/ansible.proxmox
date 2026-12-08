@@ -30,7 +30,7 @@ options:
 extends_documentation_fragment:
 - ansible.proxmox.proxmox_base
 - ansible.proxmox.proxmox_https_options
-- ansible.proxmox.proxmox_firewall.GUEST_SCOPES
+- ansible.proxmox.proxmox_firewall
 attributes:
   check_mode:
     support: full
