@@ -230,8 +230,8 @@ firewall_rule:
     digest:
       description: Native ruleset digest when returned by Proxmox.
       type: str
-    icmp-type:
-      description: Optional ICMP type.
+    icmp_type:
+      description: Optional ICMP type, returned using the module parameter name; Proxmox calls it C(icmp-type).
       type: str
     iface:
       description: Optional interface name.
@@ -267,6 +267,7 @@ from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox import (
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_firewall import (
     FIREWALL_OPTION_SCOPES,
     ProxmoxFirewallScope,
+    firewall_rule_result_value,
     firewall_scope_spec,
 )
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_resource import ProxmoxResourceModule
@@ -309,6 +310,9 @@ RULE_FIELD_ARGUMENT_SPEC = {
 
 class ProxmoxFirewallRulesModule(ProxmoxFirewallScope, ProxmoxResourceModule):
     result_key = "firewall_rule"
+
+    def prepare_result(self, changed, resource=None, **values):
+        return super().prepare_result(changed, resource=firewall_rule_result_value(resource), **values)
 
     def _endpoint(self, missing_ok=False):
         root = self.firewall_endpoint(missing_ok=missing_ok, scopes=FIREWALL_OPTION_SCOPES)

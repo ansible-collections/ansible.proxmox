@@ -356,3 +356,15 @@ def firewall_scope_spec(scopes=("cluster", "qemu", "lxc")):
     if "vnet" in scopes:
         spec["vnet"] = {"type": "str"}
     return spec
+
+
+def firewall_rule_result_value(value):
+    """Expose native firewall rule keys using Ansible-friendly identifiers."""
+    if isinstance(value, list):
+        return [firewall_rule_result_value(rule) for rule in value]
+    if not isinstance(value, dict):
+        return value
+    result = dict(value)
+    if "icmp-type" in result:
+        result["icmp_type"] = result.pop("icmp-type")
+    return result

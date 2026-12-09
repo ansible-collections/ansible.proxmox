@@ -360,6 +360,20 @@ def test_info_missing_position_returns_empty_list(firewall_rules_environment, fi
     api.get.assert_called_with("cluster/firewall/rules")
 
 
+def test_icmp_type_return_uses_module_friendly_name(firewall_rules_environment, firewall_run):
+    module, client, api = firewall_rules_environment(proto="icmp", icmp_type="echo-request")
+    created = firewall_run(Action, module, client)
+
+    assert api.rules["cluster/firewall"][0]["icmp-type"] == "echo-request"
+    assert created["firewall_rule"]["icmp_type"] == "echo-request"
+    assert "icmp-type" not in created["firewall_rule"]
+
+    module.params["pos"] = None
+    info = firewall_run(Info, module, client)
+    assert info["firewall_rules"][0]["icmp_type"] == "echo-request"
+    assert "icmp-type" not in info["firewall_rules"][0]
+
+
 def test_absent_rule_identity_guard_fails_if_position_has_another_rule(firewall_rules_environment):
     module, client, api = firewall_rules_environment(state="absent", pos=0, comment="owned-rule")
     api.rules["cluster/firewall"] = [
