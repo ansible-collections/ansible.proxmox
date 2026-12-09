@@ -1,0 +1,134 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Exercise cluster, node and QEMU firewall rule lifecycles
+  module_defaults:
+    group/ansible.proxmox.proxmox:
+      api_user: '{{ proxmox_api_user | default(omit, true) }}'
+      api_token_id: '{{ proxmox_api_token_id | default(omit, true) }}'
+      api_token_secret: '{{ proxmox_api_token_secret | default(omit, true) }}'
+      api_otp: '{{ proxmox_api_otp | default(omit, true) }}'
+      ca_path: '{{ proxmox_ca_path | default(omit, true) }}'
+      api_host: '{{ proxmox_api_host }}'
+      api_port: '{{ proxmox_api_port | default(8006) }}'
+      api_timeout: '{{ proxmox_api_timeout | default(omit, true) }}'
+      validate_certs: '{{ proxmox_validate_certs | default(true) }}'
+  block:
+    - name: Initialize cleanup ownership and test scopes
+      ansible.builtin.set_fact:
+        firewall_rules_cleanup_allowed: false
+        firewall_rules_test_scopes:
+          - {scope: cluster}
+          - {scope: node, node: '{{ proxmox_node }}'}
+          - {scope: qemu, node: '{{ proxmox_node }}', vmid: '{{ firewall_rules_test_vmid }}'}
+
+    - name: Create unique comments for the rule fixtures
+      ansible.builtin.set_fact:
+        firewall_rules_test_comments:
+          cluster: "ansible-fwrules-{{ integration_resource_ids[0] }}-cluster"
+          node: "ansible-fwrules-{{ integration_resource_ids[0] }}-node"
+          qemu: "ansible-fwrules-{{ integration_resource_ids[0] }}-qemu"
+
+    - name: Check that the random VM ID is unused by QEMU
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_rules_test_vmid }}'
+      register: firewall_rules_vm_preflight
+
+    - name: Check that the random VM ID is unused by LXC
+      ansible.proxmox.proxmox_lxc_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_rules_test_vmid }}'
+      register: firewall_rules_lxc_preflight
+
+    - name: Require an unused random VM ID before claiming cleanup
+      ansible.builtin.assert:
+        that:
+          - firewall_rules_vm_preflight.vms | length == 0
+          - firewall_rules_lxc_preflight.lxcs | length == 0
+        fail_msg: The random firewall rules VMID is already in use; refusing to modify it.
+
+    - name: Claim cleanup ownership for the preflighted VM ID
+      ansible.builtin.set_fact:
+        firewall_rules_cleanup_allowed: true
+
+    - name: Create an isolated VM without disks, NICs or power-on
+      ansible.proxmox.proxmox_vm:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_rules_test_vmid }}'
+        name: '{{ firewall_rules_test_vm_name }}'
+        disk: []
+        network: []
+        power_cycle: fail
+        task_timeout: 900
+        state: present
+      register: firewall_rules_vm_created
+
+    - name: Require the isolated VM to be created
+      ansible.builtin.assert:
+        that:
+          - firewall_rules_vm_created is changed
+
+    - name: Exercise firewall rules independently at each live scope
+      ansible.builtin.include_tasks: lifecycle.yml
+      loop: '{{ firewall_rules_test_scopes }}'
+      loop_control:
+        loop_var: firewall_rules_context
+        label: '{{ firewall_rules_context.scope }}'
+
+  always:
+    - name: Clean up owned firewall rule fixtures in every scope
+      ansible.builtin.include_tasks: cleanup_rules.yml
+      loop: '{{ firewall_rules_test_scopes | default([]) }}'
+      loop_control:
+        loop_var: firewall_rules_context
+        label: '{{ firewall_rules_context.scope }}'
+      when: firewall_rules_cleanup_allowed | default(false)
+      register: firewall_rules_scope_cleanup
+      ignore_errors: true
+
+    - name: Discover the random VM before cleanup
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_rules_test_vmid }}'
+      register: firewall_rules_vm_cleanup_before
+      when: firewall_rules_cleanup_allowed | default(false)
+      ignore_errors: true
+
+    - name: Remove the owned random VM
+      ansible.proxmox.proxmox_vm:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_rules_test_vmid }}'
+        state: absent
+        power_cycle: 'off'
+        task_timeout: 900
+      register: firewall_rules_vm_cleanup
+      when:
+        - firewall_rules_cleanup_allowed | default(false)
+        - firewall_rules_vm_cleanup_before is succeeded
+        - firewall_rules_vm_cleanup_before.vms | length == 1
+        - firewall_rules_vm_cleanup_before.vms[0].name == firewall_rules_test_vm_name
+      until: firewall_rules_vm_cleanup is succeeded
+      retries: 3
+      delay: 5
+      ignore_errors: true
+
+    - name: Verify the random VM is absent after cleanup
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_rules_test_vmid }}'
+      register: firewall_rules_vm_removed
+      when: firewall_rules_cleanup_allowed | default(false)
+      ignore_errors: true
+
+    - name: Require all owned firewall rule and VM fixtures to be removed
+      ansible.builtin.assert:
+        that:
+          - firewall_rules_scope_cleanup is not failed
+          - firewall_rules_vm_cleanup_before is not failed
+          - firewall_rules_vm_cleanup is not failed
+          - firewall_rules_vm_removed is not failed
+          - firewall_rules_vm_removed is skipped or firewall_rules_vm_removed.vms | length == 0
+        fail_msg: One or more owned firewall rule or VM fixtures could not be removed.
+      when: firewall_rules_cleanup_allowed | default(false)

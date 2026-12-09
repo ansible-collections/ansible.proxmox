@@ -13,6 +13,8 @@ action_groups:
     - proxmox_firewall_log_info
     - proxmox_firewall_options
     - proxmox_firewall_options_info
+    - proxmox_firewall_rules
+    - proxmox_firewall_rules_info
     - proxmox_firewall_security_group
     - proxmox_firewall_security_group_info
     - proxmox_group

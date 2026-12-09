@@ -16,8 +16,8 @@ import yaml
 from proxmoxer.core import ResourceException
 
 from ansible_collections.ansible.proxmox.plugins.doc_fragments.proxmox_firewall import ModuleDocFragment
-from ansible_collections.ansible.proxmox.plugins.doc_fragments.proxmox_firewall_options import (
-    ModuleDocFragment as FirewallOptionsDocFragment,
+from ansible_collections.ansible.proxmox.plugins.doc_fragments.proxmox_firewall_guest import (
+    ModuleDocFragment as FirewallGuestDocFragment,
 )
 from ansible_collections.ansible.proxmox.plugins.module_utils.proxmox_firewall import (
     FIREWALL_OPTION_SCOPES,
@@ -75,8 +75,8 @@ SCHEMA_PATHS = {
 @pytest.mark.parametrize(
     "fragment,scopes",
     [
-        (FirewallOptionsDocFragment.DOCUMENTATION, FIREWALL_OPTION_SCOPES),
-        (ModuleDocFragment.DOCUMENTATION, ("cluster", "qemu", "lxc")),
+        (ModuleDocFragment.DOCUMENTATION, FIREWALL_OPTION_SCOPES),
+        (FirewallGuestDocFragment.DOCUMENTATION, ("cluster", "qemu", "lxc")),
     ],
 )
 def test_firewall_scope_docs_match_argument_specs(fragment, scopes):

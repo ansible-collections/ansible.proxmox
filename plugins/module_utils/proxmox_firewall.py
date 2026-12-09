@@ -304,6 +304,23 @@ class ProxmoxFirewallScope(ProxmoxBase):
                     self.client.fail_request("Firewall discovery returned invalid identity or reference fields.")
         return records
 
+    def firewall_rule_records(self, endpoint):
+        """Read and validate an ordered firewall rules endpoint."""
+        rules = self.firewall_records(endpoint, "pos", required=("type", "action"))
+        if [int(rule["pos"]) for rule in rules] != list(range(len(rules))):
+            self.client.fail_request("Firewall API returned inconsistent rule positions.")
+        return rules
+
+    def firewall_rule_digest(self, rules, check_expected=True):
+        """Validate the ruleset digest when available and check an optional expected digest."""
+        digest = rules[0].get("digest") if rules else None
+        if digest is not None:
+            self.firewall_digest(rules, check_expected=check_expected)
+        requested = self.module.params.get("digest")
+        if check_expected and requested is not None and requested != digest:
+            self.client.fail_request("Firewall rules digest does not match; read the current rules before retrying.")
+        return digest
+
     def firewall_digest(self, records, check_expected=True):
         digest = records[0].get("digest") if records else None
         if records and (not isinstance(digest, str) or not digest or any(row.get("digest") != digest for row in records)):
