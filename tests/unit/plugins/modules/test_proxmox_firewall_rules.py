@@ -80,7 +80,7 @@ class FirewallRulesApi:
         parsed = self._parse_path(path)
         if parsed is None or parsed[1] is not None:
             raise AssertionError("Unexpected rules API POST path: " + path)
-        root, _ = parsed
+        root = parsed[0]
         self._check_digest(root, parameters)
         values = dict(parameters)
         values.pop("digest", None)
@@ -366,8 +366,9 @@ def test_absent_rule_identity_guard_fails_if_position_has_another_rule(firewall_
         {"type": "in", "action": "DROP", "comment": "another-rule"},
         {"type": "in", "action": "ACCEPT", "comment": "owned-rule"},
     ]
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="does not match the supplied identity fields"):
-        Action(module, client).execute()
+        handler.execute()
     assert api.rules["cluster/firewall"] == [
         {"type": "in", "action": "DROP", "comment": "another-rule"},
         {"type": "in", "action": "ACCEPT", "comment": "owned-rule"},
@@ -575,8 +576,9 @@ def test_absent_rule_fields_guard_deletes_one_rule_with_shared_comment(firewall_
     api.delete.assert_called_once()
     assert api.delete.call_args.args[0] == "cluster/firewall/rules/1"
 
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="does not match the supplied identity fields"):
-        Action(module, client).execute()
+        handler.execute()
     api.delete.assert_called_once()
 
     module.params["pos"] = len(api.rules["cluster/firewall"])

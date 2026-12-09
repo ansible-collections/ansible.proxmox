@@ -2,18 +2,18 @@
 # GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
 # SPDX-License-Identifier: GPL-3.0-or-later
 ---
-- name: Set the unique comment for the {{ firewall_rules_context.scope }} rule
+- name: Set the unique comment for scope {{ firewall_rules_context.scope }}
   ansible.builtin.set_fact:
     firewall_rules_test_comment: '{{ firewall_rules_test_comments[firewall_rules_context.scope] }}'
 
-- name: Read the {{ firewall_rules_context.scope }} rules before creating the marked rule
+- name: Read firewall rules before creating the marked rule for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules_info: &firewall_rules_scope
     scope: '{{ firewall_rules_context.scope }}'
     node: '{{ firewall_rules_context.node | default(omit) }}'
     vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
   register: firewall_rules_initial
 
-- name: Refuse a pre-existing unique comment in the {{ firewall_rules_context.scope }} ruleset
+- name: Refuse a pre-existing unique comment in {{ firewall_rules_context.scope }}
   ansible.builtin.assert:
     that:
       - >-
@@ -22,7 +22,7 @@
         | selectattr('comment', 'equalto', firewall_rules_test_comment)
         | list | length == 0
 
-- name: Predict creation of the disabled {{ firewall_rules_context.scope }} rule
+- name: Predict creation of the first disabled firewall rule for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules: &firewall_rule_create
     scope: '{{ firewall_rules_context.scope }}'
     node: '{{ firewall_rules_context.node | default(omit) }}'
@@ -57,11 +57,11 @@
         | selectattr('comment', 'equalto', firewall_rules_test_comment)
         | list | length == 0
 
-- name: Create the disabled {{ firewall_rules_context.scope }} rule
+- name: Create the first disabled firewall rule for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules: *firewall_rule_create
   register: firewall_rules_created
 
-- name: Independently read the created {{ firewall_rules_context.scope }} rule
+- name: Independently read the first created firewall rule for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
   register: firewall_rules_after_create
 
@@ -81,7 +81,7 @@
         (firewall_rules_after_create.firewall_rules
         | selectattr('comment', 'equalto', firewall_rules_test_comment) | first).enable | int == 0
 
-- name: Create a second {{ firewall_rules_context.scope }} rule with the shared comment
+- name: Create a second rule with the shared comment for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules: &firewall_rule_second_create
     scope: '{{ firewall_rules_context.scope }}'
     node: '{{ firewall_rules_context.node | default(omit) }}'
@@ -186,11 +186,11 @@
         | selectattr('type', 'equalto', 'in')
         | selectattr('dport', 'equalto', '9') | first).source == '192.0.2.1/32'
 
-- name: Update the disabled {{ firewall_rules_context.scope }} rule
+- name: Update the first disabled firewall rule for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules: *firewall_rule_update
   register: firewall_rules_updated
 
-- name: Independently read the updated {{ firewall_rules_context.scope }} rule
+- name: Independently read the updated firewall rules for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
   register: firewall_rules_after_update
 
@@ -298,7 +298,7 @@
         | selectattr('comment', 'equalto', firewall_rules_test_comment)
         | list | length == 2
 
-- name: Delete the disabled {{ firewall_rules_context.scope }} rule
+- name: Delete one of the identical disabled rules for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules: *firewall_rule_delete
   register: firewall_rules_deleted
 
@@ -353,7 +353,7 @@
       - (firewall_rules_after_delete.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 1
       - firewall_rules_after_delete.firewall_rules[0].comment == firewall_rules_test_comment
 
-- name: Delete the second {{ firewall_rules_context.scope }} rule
+- name: Delete the remaining disabled firewall rule for {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules:
     scope: '{{ firewall_rules_context.scope }}'
     node: '{{ firewall_rules_context.node | default(omit) }}'
