@@ -508,8 +508,9 @@ def test_invalid_options_never_write(options_environment, parameters):
 
 def test_cluster_enable_above_one_is_rejected_before_write(options_environment):
     module, client, api = options_environment(scope="cluster", enable=2)[:3]
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="Proxmox anti-lockout behavior"):
-        Action(module, client).execute()
+        handler.execute()
     api.put.assert_not_called()
 
 

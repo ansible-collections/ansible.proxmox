@@ -393,8 +393,9 @@ def test_deleting_enable_is_rejected_before_native_write_can_enable_rule(firewal
     module, client, api = firewall_rules_environment(pos=0, action="DROP", delete=["enable"])
     api.rules["cluster/firewall"] = [{"type": "in", "action": "DROP", "enable": 0}]
 
+    handler = Action(module, client)
     with pytest.raises(module.Fail, match="enable cannot be deleted"):
-        Action(module, client).execute()
+        handler.execute()
 
     assert api.rules["cluster/firewall"][0]["enable"] == 0
     api.put.assert_not_called()
