@@ -28,7 +28,7 @@ options:
     - The current digest is passed with writes when available.
   enable:
     type: int
-    description: Enable the firewall. Cluster accepts nonnegative integers; node, SDN VNet, QEMU and LXC accept 0 or 1. Applies to all scopes.
+    description: Enable or disable the firewall with 0 or 1. Applies to all scopes.
   ebtables:
     type: bool
     description: Enable ebtables rules. Cluster only.
@@ -131,6 +131,7 @@ notes:
   connection before predicting or writing changes; inaccessible or invalid schema data causes an explicit failure.
 - A desired value equal to the effective default is idempotent, and resets a different explicit value through the native delete directive.
 - On PVE 9, unset guest DHCP is enabled by the firewall backend even though the API schema lists a default of 0.
+- Cluster enable values above 1 invoke Proxmox anti-lockout behavior and are rejected because PVE normalizes them on readback.
 - Native write privileges depend on scope; this collection additionally checks propagated Administrator permissions.
 """
 
@@ -262,8 +263,12 @@ class ProxmoxFirewallOptionsModule(ProxmoxFirewallScope):
             self.module.fail_json(msg="{0} is not available for {1} firewall scope.".format(name, scope))
         if name not in defaults:
             self.module.fail_json(msg="{0} is not supported by the live {1} firewall schema.".format(name, scope))
-        if name == "enable" and (value < 0 or (scope != "cluster" and value > 1)):
-            self.module.fail_json(msg="enable must be 0 or 1 outside cluster scope, and nonnegative at cluster scope.")
+        if name == "enable" and scope == "cluster" and value > 1:
+            self.module.fail_json(
+                msg="Cluster enable values above 1 invoke Proxmox anti-lockout behavior and are not supported; use 0 or 1."
+            )
+        if name == "enable" and value not in (0, 1):
+            self.module.fail_json(msg="enable must be 0 or 1.")
         if name in LIMITS:
             minimum, maximum = LIMITS[name]
             if value < minimum or (maximum is not None and value > maximum):

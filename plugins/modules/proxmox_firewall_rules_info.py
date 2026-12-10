@@ -103,7 +103,7 @@ firewall_rules:
       description: Optional rule logging level.
       type: str
     macro:
-      description: Optional predefined firewall macro.
+      description: Optional predefined firewall macro, returned using Proxmox's preferred capitalization.
       type: str
     proto:
       description: Optional IP protocol.

@@ -85,6 +85,8 @@ class FirewallRulesApi:
         values = dict(parameters)
         values.pop("digest", None)
         values.pop("pos", None)
+        if isinstance(values.get("macro"), str):
+            values["macro"] = values["macro"].upper()
         self.rules[root].insert(0, values)
 
     def _put(self, path, **parameters):
@@ -98,7 +100,12 @@ class FirewallRulesApi:
         row = self.rules[root][pos]
         for name in values.pop("delete", "").split(","):
             if name:
-                row.pop(name, None)
+                if name == "enable":
+                    row["enable"] = 1
+                else:
+                    row.pop(name, None)
+        if isinstance(values.get("macro"), str):
+            values["macro"] = values["macro"].upper()
         row.update(values)
 
     def _delete(self, path, **parameters):
@@ -190,6 +197,55 @@ def test_rule_create_check_mode_idempotency_and_info(
     assert listed["firewall_rules"][0]["comment"] == "managed"
     assert selected["firewall_rules"] == listed["firewall_rules"]
     client.validate_pve_permissions.assert_any_call(api, permission)
+
+
+def test_macro_normalization_handles_native_canonical_casing_on_create(firewall_rules_environment, firewall_run):
+    module, client, api = firewall_rules_environment(macro="ssh")
+
+    created = firewall_run(Action, module, client)
+
+    assert created["changed"] is True
+    assert created["firewall_rule"]["macro"] == "SSH"
+    assert api.rules["cluster/firewall"][0]["macro"] == "SSH"
+    assert firewall_run(Action, module, client)["changed"] is False
+    api.post.assert_called_once()
+
+    module.params["pos"] = None
+    info = firewall_run(Info, module, client)
+    assert info["firewall_rules"][0]["macro"] == "SSH"
+
+
+def test_macro_normalization_prevents_case_only_updates_and_verification_failure(
+    firewall_rules_environment, firewall_run
+):
+    module, client, api = firewall_rules_environment(pos=0, macro="sSh", dport="443")
+    api.rules["cluster/firewall"] = [{"type": "in", "action": "ACCEPT", "macro": "SSH", "dport": "80"}]
+
+    result = firewall_run(Action, module, client)
+
+    assert result["changed"] is True
+    assert result["firewall_rule"]["macro"] == "SSH"
+    assert result["firewall_rule"]["dport"] == "443"
+    api.put.assert_called_once()
+    assert "macro" not in api.put.call_args.kwargs
+    assert firewall_run(Action, module, client)["changed"] is False
+
+
+def test_macro_normalization_applies_to_absent_identity_fields(firewall_rules_environment, firewall_run):
+    module, client, api = firewall_rules_environment(
+        state="absent",
+        pos=0,
+        type="in",
+        action="ACCEPT",
+        macro="ssh",
+    )
+    api.rules["cluster/firewall"] = [{"type": "in", "action": "ACCEPT", "macro": "SSH"}]
+
+    result = firewall_run(Action, module, client)
+
+    assert result["changed"] is True
+    assert api.delete.call_args.args[0] == "cluster/firewall/rules/0"
+    assert api.rules["cluster/firewall"] == []
 
 
 def test_security_group_reference_rule_allows_only_group_parameters(firewall_rules_environment, firewall_run):
@@ -331,6 +387,17 @@ def test_rule_delete_optional_field_and_idempotency(firewall_rules_environment, 
     assert firewall_run(Action, module, client)["changed"] is False
     module.params["pos"] = None
     assert firewall_run(Info, module, client)["firewall_rules"][0]["action"] == "DROP"
+
+
+def test_deleting_enable_is_rejected_before_native_write_can_enable_rule(firewall_rules_environment):
+    module, client, api = firewall_rules_environment(pos=0, action="DROP", delete=["enable"])
+    api.rules["cluster/firewall"] = [{"type": "in", "action": "DROP", "enable": 0}]
+
+    with pytest.raises(module.Fail, match="enable cannot be deleted"):
+        Action(module, client).execute()
+
+    assert api.rules["cluster/firewall"][0]["enable"] == 0
+    api.put.assert_not_called()
 
 
 def test_rule_absent_check_mode_delete_and_missing_rule_idempotency(firewall_rules_environment, firewall_run):

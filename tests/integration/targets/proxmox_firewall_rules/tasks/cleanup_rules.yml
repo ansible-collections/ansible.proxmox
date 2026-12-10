@@ -10,6 +10,12 @@
   register: firewall_rules_cleanup_read
   ignore_errors: true
 
+- name: Record firewall rule discovery cleanup failure for {{ firewall_rules_context.scope }}
+  ansible.builtin.set_fact:
+    firewall_rules_cleanup_failed_scopes: >-
+      {{ firewall_rules_cleanup_failed_scopes + [firewall_rules_context.scope] }}
+  when: firewall_rules_cleanup_read is failed
+
 - name: Select only rules bearing this run's unique comments
   ansible.builtin.set_fact:
     firewall_rules_cleanup_rules: >-
@@ -40,6 +46,12 @@
     label: '{{ firewall_rules_context.scope }} position {{ item.pos }}'
   ignore_errors: true
 
+- name: Record firewall rule deletion cleanup failure for {{ firewall_rules_context.scope }}
+  ansible.builtin.set_fact:
+    firewall_rules_cleanup_failed_scopes: >-
+      {{ firewall_rules_cleanup_failed_scopes + [firewall_rules_context.scope] }}
+  when: firewall_rules_cleanup_actions is failed
+
 - name: Independently verify marked firewall rules were removed from {{ firewall_rules_context.scope }}
   ansible.proxmox.proxmox_firewall_rules_info:
     scope: '{{ firewall_rules_context.scope }}'
@@ -48,15 +60,13 @@
   register: firewall_rules_cleanup_verify
   ignore_errors: true
 
-- name: Require successful firewall rule cleanup in {{ firewall_rules_context.scope }}
-  ansible.builtin.assert:
-    that:
-      - firewall_rules_cleanup_read is not failed
-      - firewall_rules_cleanup_actions is not failed
-      - firewall_rules_cleanup_verify is not failed
-      - >-
-        firewall_rules_cleanup_verify.firewall_rules
-        | selectattr('comment', 'defined')
-        | selectattr('comment', 'equalto', firewall_rules_test_comments[firewall_rules_context.scope])
-        | list | length == 0
-    fail_msg: Could not verify cleanup of this run's marked firewall rules.
+- name: Record firewall rule cleanup verification failure for {{ firewall_rules_context.scope }}
+  ansible.builtin.set_fact:
+    firewall_rules_cleanup_failed_scopes: >-
+      {{ firewall_rules_cleanup_failed_scopes + [firewall_rules_context.scope] }}
+  when: >-
+    firewall_rules_cleanup_verify is failed or
+    (firewall_rules_cleanup_verify.firewall_rules | default([])
+     | selectattr('comment', 'defined')
+     | selectattr('comment', 'equalto', firewall_rules_test_comments[firewall_rules_context.scope])
+     | list | length > 0)

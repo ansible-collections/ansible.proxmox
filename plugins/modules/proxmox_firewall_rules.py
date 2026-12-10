@@ -35,7 +35,9 @@ options:
     description: Rule action C(ACCEPT), C(DROP), C(REJECT), or a security-group name. Required with C(state=present); applies to all scopes.
   enable:
     type: bool
-    description: Enable or disable the rule. Applies to all scopes.
+    description:
+    - Enable or disable the rule. Applies to all scopes.
+    - Use C(false) to disable; do not clear this field with O(delete), because Proxmox enables rules when O(enable) is omitted.
   comment:
     type: str
     description:
@@ -45,7 +47,7 @@ options:
     - With C(state=absent), this is one of the optional fields used to identify the rule for deletion.
   macro:
     type: str
-    description: Predefined firewall macro. Applies to all scopes.
+    description: Predefined firewall macro. Proxmox compares names case-insensitively and may return canonical capitalization.
   source:
     type: str
     description: Source address, range, list, alias or IP-set expression. Applies to all scopes.
@@ -74,8 +76,10 @@ options:
   delete:
     type: list
     elements: str
-    choices: [comment, dest, dport, enable, icmp-type, iface, log, macro, proto, source, sport]
-    description: Optional rule fields to clear on update, using native API field names. Applies to all scopes.
+    choices: [comment, dest, dport, icmp-type, iface, log, macro, proto, source, sport]
+    description:
+    - Optional rule fields to clear on update, using native API field names. Applies to all scopes.
+    - C(enable) cannot be cleared because Proxmox enables a rule when O(enable) is omitted.
   digest:
     type: str
     description: Optional expected native rule-list digest for concurrent-update protection. Applies to all scopes.
@@ -243,7 +247,7 @@ firewall_rule:
       description: Optional rule logging level.
       type: str
     macro:
-      description: Optional predefined firewall macro.
+      description: Optional predefined firewall macro, returned using Proxmox's preferred capitalization.
       type: str
     proto:
       description: Optional IP protocol.
@@ -285,7 +289,7 @@ RULE_FIELDS = {
     "source": "source",
     "sport": "sport",
 }
-DELETE_CHOICES = ("comment", "dest", "dport", "enable", "icmp-type", "iface", "log", "macro", "proto", "source", "sport")
+DELETE_CHOICES = ("comment", "dest", "dport", "icmp-type", "iface", "log", "macro", "proto", "source", "sport")
 DELETABLE_FIELDS = frozenset(DELETE_CHOICES)
 RULE_METADATA = frozenset(("digest", "ipversion", "pos"))
 RULE_TYPES = ("in", "out", "forward", "group")
@@ -404,7 +408,7 @@ class ProxmoxFirewallRulesModule(ProxmoxFirewallScope, ProxmoxResourceModule):
         for rule in self._rules:
             current = self._rule_values(rule)
             current.setdefault("enable", 0)
-            if current == expected:
+            if self._rule_values_equal(current, expected):
                 matches.append(rule)
         if len(matches) > 1:
             self.module.fail_json(msg="Multiple existing rules match this request; provide pos to manage one.")
@@ -441,16 +445,30 @@ class ProxmoxFirewallRulesModule(ProxmoxFirewallScope, ProxmoxResourceModule):
             self.module.fail_json(msg="state=absent requires at least one rule field to identify the rule.")
         return criteria
 
+    @staticmethod
+    def _rule_field_values_equal(field, current, desired):
+        if field == "enable":
+            return ProxmoxResourceModule.parameter_values_equal(current, desired)
+        if field == "macro" and isinstance(current, str) and isinstance(desired, str):
+            return current.casefold() == desired.casefold()
+        return current == desired
+
+    @classmethod
+    def _rule_values_equal(cls, current, desired):
+        return current.keys() == desired.keys() and all(
+            cls._rule_field_values_equal(field, current[field], desired[field]) for field in current
+        )
+
     def _rule_matches_criteria(self, rule, criteria):
         current = self._rule_values(rule)
         for field, value in criteria.items():
             if field == "enable":
-                if current.get(field, 0) != value:
-                    return False
+                actual = current.get(field, 0)
             elif field == "log" and value == "nolog":
-                if current.get(field, "nolog") != "nolog":
-                    return False
-            elif current.get(field) != value:
+                actual = current.get(field, "nolog")
+            else:
+                actual = current.get(field)
+            if not self._rule_field_values_equal(field, actual, value):
                 return False
         return True
 
@@ -477,17 +495,13 @@ class ProxmoxFirewallRulesModule(ProxmoxFirewallScope, ProxmoxResourceModule):
             updates["delete"] = ",".join(sorted(needed))
         return updates
 
-    @staticmethod
-    def _changed_rule_fields(current, desired):
+    @classmethod
+    def _changed_rule_fields(cls, current, desired):
         updates = {}
         for name, value in desired.items():
             if name == "log" and value == "nolog":
                 continue
-            if name == "enable":
-                matches = ProxmoxResourceModule.parameter_values_equal(current.get(name), value)
-            else:
-                matches = current.get(name) == value
-            if not matches:
+            if not cls._rule_field_values_equal(name, current.get(name), value):
                 updates[name] = value
         return updates
 
@@ -503,6 +517,10 @@ class ProxmoxFirewallRulesModule(ProxmoxFirewallScope, ProxmoxResourceModule):
         deletions = [RULE_FIELDS.get(name, name) for name in explicit] + automatic
         if len(deletions) != len(set(deletions)):
             self.module.fail_json(msg="delete must not contain duplicate rule fields.")
+        if "enable" in deletions:
+            self.module.fail_json(
+                msg="enable cannot be deleted: Proxmox enables a firewall rule when enable is omitted. Set enable=false to disable it."
+            )
         invalid = set(deletions) - DELETABLE_FIELDS
         if invalid or set(deletions).intersection(desired):
             self.module.fail_json(msg="delete contains an unsupported or simultaneously set rule field.")

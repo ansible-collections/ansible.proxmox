@@ -494,6 +494,7 @@ def test_invalid_scope_parameters_do_not_call_api(options_environment, parameter
     {"scope": "qemu", "node": "pve01", "vmid": 100, "nf_conntrack_max": 32768},
     {"scope": "node", "node": "pve01", "nf_conntrack_max": 1},
     {"scope": "vnet", "vnet": "myvnet", "enable": 2},
+    {"scope": "cluster", "enable": 2},
     {"scope": "cluster", "delete": ["dhcp"]},
     {"scope": "cluster", "delete": ["enable"], "enable": 1},
 ])
@@ -502,6 +503,13 @@ def test_invalid_options_never_write(options_environment, parameters):
     handler = Action(module, client)
     with pytest.raises(module.Fail):
         handler.execute()
+    api.put.assert_not_called()
+
+
+def test_cluster_enable_above_one_is_rejected_before_write(options_environment):
+    module, client, api = options_environment(scope="cluster", enable=2)[:3]
+    with pytest.raises(module.Fail, match="Proxmox anti-lockout behavior"):
+        Action(module, client).execute()
     api.put.assert_not_called()
 
 

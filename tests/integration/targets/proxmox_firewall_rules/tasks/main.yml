@@ -18,6 +18,7 @@
     - name: Initialize cleanup ownership and test scopes
       ansible.builtin.set_fact:
         firewall_rules_cleanup_allowed: false
+        firewall_rules_cleanup_failed_scopes: []
         firewall_rules_test_scopes:
           - {scope: cluster}
           - {scope: node, node: '{{ proxmox_node }}'}
@@ -126,9 +127,12 @@
       ansible.builtin.assert:
         that:
           - firewall_rules_scope_cleanup is not failed
+          - firewall_rules_cleanup_failed_scopes | length == 0
           - firewall_rules_vm_cleanup_before is not failed
           - firewall_rules_vm_cleanup is not failed
           - firewall_rules_vm_removed is not failed
           - firewall_rules_vm_removed is skipped or firewall_rules_vm_removed.vms | length == 0
-        fail_msg: One or more owned firewall rule or VM fixtures could not be removed.
+        fail_msg: >-
+          Cleanup failed for firewall scopes {{ firewall_rules_cleanup_failed_scopes | join(', ') }}
+          or for the owned VM fixture.
       when: firewall_rules_cleanup_allowed | default(false)
