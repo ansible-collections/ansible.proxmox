@@ -1,0 +1,375 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see LICENSES/GPL-3.0-or-later.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Set the unique comment for scope {{ firewall_rules_context.scope }}
+  ansible.builtin.set_fact:
+    firewall_rules_test_comment: '{{ firewall_rules_test_comments[firewall_rules_context.scope] }}'
+
+- name: Read firewall rules before creating the marked rule for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules_info: &firewall_rules_scope
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+  register: firewall_rules_initial
+
+- name: Refuse a pre-existing unique comment in {{ firewall_rules_context.scope }}
+  ansible.builtin.assert:
+    that:
+      - >-
+        firewall_rules_initial.firewall_rules
+        | selectattr('comment', 'defined')
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | list | length == 0
+
+- name: Predict creation of the first disabled firewall rule for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules: &firewall_rule_create
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    type: in
+    action: DROP
+    # Keep test rules inert so they cannot affect active traffic.
+    enable: false
+    comment: '{{ firewall_rules_test_comment }}'
+    proto: tcp
+    dport: '9'
+    source: 192.0.2.1/32
+  check_mode: true
+  register: firewall_rules_create_check
+
+- name: Independently verify check mode did not create the rule
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_create_check
+
+- name: Assert the create prediction and unchanged rule list
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_create_check is changed
+      - firewall_rules_create_check.firewall_rule.comment == firewall_rules_test_comment
+      - firewall_rules_create_check.firewall_rule.pos | int == 0
+      - firewall_rules_create_check.firewall_rule.enable | int == 0
+      - firewall_rules_after_create_check is not changed
+      - firewall_rules_after_create_check.firewall_rules == firewall_rules_initial.firewall_rules
+      - >-
+        firewall_rules_after_create_check.firewall_rules
+        | selectattr('comment', 'defined')
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | list | length == 0
+
+- name: Create the first disabled firewall rule for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules: *firewall_rule_create
+  register: firewall_rules_created
+
+- name: Independently read the first created firewall rule for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_create
+
+- name: Assert action output and independent create state
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_created is changed
+      - firewall_rules_created.firewall_rule.comment == firewall_rules_test_comment
+      - firewall_rules_created.firewall_rule.pos | int == 0
+      - firewall_rules_after_create is not changed
+      - (firewall_rules_after_create.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 1
+      - >-
+        firewall_rules_after_create.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | list | length == 1
+      - >-
+        (firewall_rules_after_create.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment) | first).enable | int == 0
+
+- name: Create a second rule with the shared comment for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules: &firewall_rule_second_create
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    type: out
+    action: DROP
+    # Keep test rules inert so they cannot affect active traffic.
+    enable: false
+    comment: '{{ firewall_rules_test_comment }}'
+    proto: udp
+    dport: '53'
+  register: firewall_rules_second_created
+
+- name: Independently read all rules after second create
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_second_create
+
+- name: Read the second rule at position zero
+  ansible.proxmox.proxmox_firewall_rules_info:
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    pos: 0
+  register: firewall_rules_second_at_zero
+
+- name: Assert position-zero insertion and both info lookup modes
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_second_created is changed
+      - firewall_rules_second_created.firewall_rule.pos | int == 0
+      - firewall_rules_second_created.firewall_rule.enable | int == 0
+      - (firewall_rules_after_second_create.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 2
+      - firewall_rules_after_second_create.firewall_rules[0].pos | int == 0
+      - firewall_rules_after_second_create.firewall_rules[0].comment == firewall_rules_test_comment
+      - firewall_rules_after_second_create.firewall_rules[0].type == 'out'
+      - firewall_rules_after_second_create.firewall_rules[0].dport == '53'
+      - firewall_rules_after_second_create.firewall_rules[1].pos | int == 1
+      - firewall_rules_after_second_create.firewall_rules[1].comment == firewall_rules_test_comment
+      - firewall_rules_after_second_create.firewall_rules[1].type == 'in'
+      - firewall_rules_after_second_create.firewall_rules[1].dport == '9'
+      - firewall_rules_second_at_zero.firewall_rules | length == 1
+      - firewall_rules_second_at_zero.firewall_rules[0].comment == firewall_rules_test_comment
+      - firewall_rules_second_at_zero.firewall_rules[0].type == 'out'
+      - firewall_rules_second_at_zero.firewall_rules[0].enable | int == 0
+
+- name: Reapply second-rule create parameters to check idempotency
+  ansible.proxmox.proxmox_firewall_rules: *firewall_rule_second_create
+  register: firewall_rules_second_create_again
+
+- name: Reapply first-rule create parameters after it moved to position one
+  ansible.proxmox.proxmox_firewall_rules: *firewall_rule_create
+  register: firewall_rules_first_create_after_shift
+
+- name: Independently read all rules after repeated create actions
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_repeated_creates
+
+- name: Assert both creates are idempotent without changing rule order
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_second_create_again is not changed
+      - firewall_rules_first_create_after_shift is not changed
+      - (firewall_rules_after_repeated_creates.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 2
+      - firewall_rules_after_repeated_creates.firewall_rules[0].comment == firewall_rules_test_comment
+      - firewall_rules_after_repeated_creates.firewall_rules[0].pos | int == 0
+      - firewall_rules_after_repeated_creates.firewall_rules[0].enable | int == 0
+      - firewall_rules_after_repeated_creates.firewall_rules[0].type == 'out'
+      - firewall_rules_after_repeated_creates.firewall_rules[0].dport == '53'
+      - firewall_rules_after_repeated_creates.firewall_rules[1].comment == firewall_rules_test_comment
+      - firewall_rules_after_repeated_creates.firewall_rules[1].pos | int == 1
+      - firewall_rules_after_repeated_creates.firewall_rules[1].enable | int == 0
+
+- name: Predict an update to the disabled rule
+  ansible.proxmox.proxmox_firewall_rules: &firewall_rule_update
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    pos: 1
+    type: in
+    action: DROP
+    enable: false
+    comment: '{{ firewall_rules_test_comment }}'
+    proto: tcp
+    dport: '10'
+    source: 198.51.100.1/32
+  check_mode: true
+  register: firewall_rules_update_check
+
+- name: Independently verify update check mode retained the original rule
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_before_update
+
+- name: Assert update prediction and independent unchanged rule
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_update_check is changed
+      - firewall_rules_update_check.firewall_rule.source == '198.51.100.1/32'
+      - firewall_rules_before_update is not changed
+      - >-
+        (firewall_rules_before_update.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '9') | first).source == '192.0.2.1/32'
+
+- name: Update the first disabled firewall rule for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules: *firewall_rule_update
+  register: firewall_rules_updated
+
+- name: Independently read the updated firewall rules for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_update
+
+- name: Assert action output and independent update state
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_updated is changed
+      - firewall_rules_updated.firewall_rule.source == '198.51.100.1/32'
+      - firewall_rules_updated.firewall_rule.dport == '10'
+      - firewall_rules_updated.firewall_rule.enable | int == 0
+      - firewall_rules_after_update is not changed
+      - (firewall_rules_after_update.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 2
+      - >-
+        (firewall_rules_after_update.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '10') | first).source == '198.51.100.1/32'
+      - >-
+        (firewall_rules_after_update.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '10') | first).enable | int == 0
+      - firewall_rules_after_update.firewall_rules[0].comment == firewall_rules_test_comment
+      - firewall_rules_after_update.firewall_rules[0].enable | int == 0
+
+- name: Reapply update parameters to check idempotency
+  ansible.proxmox.proxmox_firewall_rules: *firewall_rule_update
+  register: firewall_rules_update_again
+
+- name: Assert update idempotency and unchanged independent state
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_update_again is not changed
+      - >-
+        (firewall_rules_after_update.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '10') | list | length == 1)
+
+- name: Update the second rule to exactly match the first rule
+  ansible.proxmox.proxmox_firewall_rules:
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    pos: 0
+    type: in
+    action: DROP
+    enable: false
+    comment: '{{ firewall_rules_test_comment }}'
+    proto: tcp
+    dport: '10'
+    source: 198.51.100.1/32
+  register: firewall_rules_duplicate_updated
+
+- name: Independently read the identical rules before deletion
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_identical_rules
+
+- name: Assert both positions now contain identical rule fields
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_duplicate_updated is changed
+      - firewall_rules_identical_rules.firewall_rules[0].type == firewall_rules_identical_rules.firewall_rules[1].type
+      - firewall_rules_identical_rules.firewall_rules[0].action == firewall_rules_identical_rules.firewall_rules[1].action
+      - firewall_rules_identical_rules.firewall_rules[0].comment == firewall_rules_identical_rules.firewall_rules[1].comment
+      - firewall_rules_identical_rules.firewall_rules[0].enable | int == firewall_rules_identical_rules.firewall_rules[1].enable | int
+      - firewall_rules_identical_rules.firewall_rules[0].proto == firewall_rules_identical_rules.firewall_rules[1].proto
+      - firewall_rules_identical_rules.firewall_rules[0].dport == firewall_rules_identical_rules.firewall_rules[1].dport
+      - firewall_rules_identical_rules.firewall_rules[0].source == firewall_rules_identical_rules.firewall_rules[1].source
+
+- name: Predict deletion of the disabled rule
+  ansible.proxmox.proxmox_firewall_rules: &firewall_rule_delete
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    pos: 1
+    type: in
+    action: DROP
+    enable: false
+    comment: '{{ firewall_rules_test_comment }}'
+    proto: tcp
+    dport: '10'
+    source: 198.51.100.1/32
+    state: absent
+  check_mode: true
+  register: firewall_rules_delete_check
+
+- name: Independently verify check mode retained the rule before deletion
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_before_delete
+
+- name: Assert delete prediction and independent unchanged rule
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_delete_check is changed
+      - firewall_rules_delete_check.firewall_rule is none
+      - >-
+        firewall_rules_before_delete.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '10')
+        | list | length == 2
+      - >-
+        firewall_rules_before_delete.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | list | length == 2
+
+- name: Delete one of the identical disabled rules for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules: *firewall_rule_delete
+  register: firewall_rules_deleted
+
+- name: Independently verify the rule was deleted
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_delete
+
+- name: Assert delete action output and independent absent state
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_deleted is changed
+      - firewall_rules_deleted.firewall_rule is none
+      - firewall_rules_after_delete is not changed
+      - >-
+        firewall_rules_after_delete.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '10')
+        | list | length == 1
+      - (firewall_rules_after_delete.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 1
+      - firewall_rules_after_delete.firewall_rules[0].pos | int == 0
+      - firewall_rules_after_delete.firewall_rules[0].comment == firewall_rules_test_comment
+      - firewall_rules_after_delete.firewall_rules[0].type == 'in'
+      - firewall_rules_after_delete.firewall_rules[0].dport == '10'
+
+- name: Confirm deletion idempotency at an empty end position
+  ansible.proxmox.proxmox_firewall_rules:
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    pos: '{{ firewall_rules_after_delete.firewall_rules | length }}'
+    type: in
+    action: DROP
+    enable: false
+    comment: '{{ firewall_rules_test_comment }}'
+    proto: tcp
+    dport: '10'
+    source: 198.51.100.1/32
+    state: absent
+  register: firewall_rules_delete_again
+
+- name: Assert absent idempotency and independent state
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_delete_again is not changed
+      - >-
+        firewall_rules_after_delete.firewall_rules
+        | selectattr('comment', 'equalto', firewall_rules_test_comment)
+        | selectattr('type', 'equalto', 'in')
+        | selectattr('dport', 'equalto', '10')
+        | list | length == 1
+      - (firewall_rules_after_delete.firewall_rules | length) == (firewall_rules_initial.firewall_rules | length) + 1
+      - firewall_rules_after_delete.firewall_rules[0].comment == firewall_rules_test_comment
+
+- name: Delete the remaining disabled firewall rule for {{ firewall_rules_context.scope }}
+  ansible.proxmox.proxmox_firewall_rules:
+    scope: '{{ firewall_rules_context.scope }}'
+    node: '{{ firewall_rules_context.node | default(omit) }}'
+    vmid: '{{ firewall_rules_context.vmid | default(omit) }}'
+    pos: 0
+    comment: '{{ firewall_rules_test_comment }}'
+    state: absent
+  register: firewall_rules_second_deleted
+
+- name: Independently verify all firewall rules were deleted
+  ansible.proxmox.proxmox_firewall_rules_info: *firewall_rules_scope
+  register: firewall_rules_after_second_delete
+
+- name: Assert second deletion and empty ruleset
+  ansible.builtin.assert:
+    that:
+      - firewall_rules_second_deleted is changed
+      - firewall_rules_second_deleted.firewall_rule is none
+      - firewall_rules_after_second_delete.firewall_rules == firewall_rules_initial.firewall_rules

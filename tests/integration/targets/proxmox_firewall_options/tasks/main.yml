@@ -1,0 +1,117 @@
+# Copyright (c) Ansible Project
+# GNU General Public License v3.0+ (see COPYING or https://www.gnu.org/licenses/gpl-3.0.txt)
+# SPDX-License-Identifier: GPL-3.0-or-later
+---
+- name: Exercise cluster, node and VM firewall options
+  module_defaults:
+    group/ansible.proxmox.proxmox:
+      api_user: '{{ proxmox_api_user | default(omit, true) }}'
+      api_token_id: '{{ proxmox_api_token_id | default(omit, true) }}'
+      api_token_secret: '{{ proxmox_api_token_secret | default(omit, true) }}'
+      api_otp: '{{ proxmox_api_otp | default(omit, true) }}'
+      ca_path: '{{ proxmox_ca_path | default(omit, true) }}'
+      api_host: '{{ proxmox_api_host }}'
+      api_port: '{{ proxmox_api_port | default(8006) }}'
+      api_timeout: '{{ proxmox_api_timeout | default(omit, true) }}'
+      validate_certs: '{{ proxmox_validate_certs | default(true) }}'
+  block:
+    - name: Refuse cleanup ownership until fixture IDs have been checked
+      ansible.builtin.set_fact:
+        firewall_fixture_preflight_clear: false
+
+    - name: Check the random VM ID on this node
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_options_vm_vmid }}'
+      register: firewall_vm_preflight
+
+    - name: Check that no LXC container uses the random VM ID
+      ansible.proxmox.proxmox_lxc_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_options_vm_vmid }}'
+      register: firewall_lxc_preflight
+
+    - name: Refuse to modify existing resource IDs
+      ansible.builtin.assert:
+        that:
+          - firewall_vm_preflight.vms | length == 0
+          - firewall_lxc_preflight.lxcs | length == 0
+        fail_msg: The random VM ID must be unused before creating the test fixture.
+
+    - name: Permit cleanup only for preflighted fixture IDs
+      ansible.builtin.set_fact:
+        firewall_fixture_preflight_clear: true
+
+    - name: Create the temporary VM without disks or power-on
+      ansible.proxmox.proxmox_vm:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_options_vm_vmid }}'
+        name: '{{ firewall_options_vm_name }}'
+        task_timeout: 900
+        state: present
+      register: firewall_vm_created
+
+    - name: Require a newly created VM
+      ansible.builtin.assert:
+        that:
+          - firewall_vm_created is changed
+
+    - name: Test cluster, node and VM firewall option scopes
+      ansible.builtin.include_tasks: lifecycle.yml
+      loop:
+        - {scope: cluster, option: log_ratelimit}
+        - {scope: node, node: '{{ proxmox_node }}', option: log_level_in}
+        - {scope: qemu, node: '{{ proxmox_node }}', vmid: '{{ firewall_options_vm_vmid }}', option: log_level_in}
+      loop_control:
+        loop_var: firewall_context
+        label: '{{ firewall_context.scope }}'
+
+  always:
+    - name: Identify the owned VM before cleanup
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_options_vm_vmid }}'
+      register: firewall_vm_cleanup_before
+      when: firewall_fixture_preflight_clear | default(false)
+      ignore_errors: true
+
+    - name: Remove the owned temporary VM
+      ansible.proxmox.proxmox_vm:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_options_vm_vmid }}'
+        state: absent
+        power_cycle: 'off'
+        task_timeout: 900
+      register: firewall_vm_cleanup
+      when:
+        - firewall_fixture_preflight_clear | default(false)
+        - firewall_vm_cleanup_before is succeeded
+        - firewall_vm_cleanup_before.vms | length == 1
+        - firewall_vm_cleanup_before.vms[0].name == firewall_options_vm_name
+      until: firewall_vm_cleanup is succeeded
+      retries: 3
+      delay: 5
+      ignore_errors: true
+
+    - name: Verify the temporary VM is absent
+      ansible.proxmox.proxmox_vm_info:
+        node: '{{ proxmox_node }}'
+        vmid: '{{ firewall_options_vm_vmid }}'
+      register: firewall_vm_removed
+      when: firewall_fixture_preflight_clear | default(false)
+      ignore_errors: true
+
+    - name: Report any cleanup failures
+      ansible.builtin.assert:
+        that:
+          - firewall_vm_cleanup_before is not failed
+          - firewall_vm_cleanup is not failed
+          - firewall_vm_removed is not failed
+          - firewall_vm_removed is skipped or firewall_vm_removed.vms | length == 0
+        fail_msg: The owned firewall options VM fixture could not be removed.
+
+    - name: Verify the VM deletion action and independent final state
+      ansible.builtin.assert:
+        that:
+          - firewall_vm_cleanup is skipped or firewall_vm_cleanup is changed
+          - firewall_vm_removed is skipped or firewall_vm_removed.vms | length == 0
